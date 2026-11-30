@@ -10,7 +10,7 @@ Boot regions, allocation bitmap, FAT and directory entry sets jointly identify a
 
 ## 3. Common V2 implementation and capabilities
 
-The source declares hosted probe, mount, stat, enumeration, read, write, create, volume query, sync and format; the read-only profile does not expose the writable callbacks. Native read faults are preserved across namespace operations. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+The hosted native Common V2 descriptor exposes CORE namespace and file operations, including create, write, remove, rename and truncate; VOLUME query, sync, format, label retrieval/update, check and repair; ALLOCATION and DEFRAG map/plan/execute/verify/recover; and the default format profile. The freestanding read-only profile omits hosted mutation. Native read faults are preserved across namespace operations. Actual media-specific restrictions and exact-package qualification govern use. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
 
 ## 4. Integrity, mutation, allocation and recovery
 
