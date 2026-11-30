@@ -2,7 +2,7 @@
 
 ## Current production architecture
 
-The source declares hosted probe, mount, stat, enumeration, read, write, create, volume query, sync and format; the read-only profile does not expose the writable callbacks. Native read faults are preserved across namespace operations. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+The hosted native Common V2 descriptor exposes CORE namespace and file operations, including create, write, remove, rename and truncate; VOLUME query, sync, format, label retrieval/update, check and repair; ALLOCATION and DEFRAG map/plan/execute/verify/recover; and the default format profile. The freestanding read-only profile omits hosted mutation. Native read faults are preserved across namespace operations. Actual media-specific restrictions and exact-package qualification govern use. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
 
 The canonical package installs one Common V2 shared object and its technical PDF. The native RUN downloads and verifies the exact source revision. No independent filesystem-specific kernel or EFI driver or FUSE substitute is distributed. See the [current provider README](../../../README.md) for current scope and the linked qualification evidence.
 
