@@ -37,12 +37,12 @@ static int ej_read(const IfsFsHostRuntimeV2 *h,const EjGeom *g,uint64_t sector,v
     if(sector>=g->total)return IFS_FS_CORRUPT;
     return ifs_fs_host_read_bytes_v2(h,sector*g->sector,data,g->sector);
 }
-static int ej_geometry(const IfsFsHostRuntimeV2 *h,uint32_t sector,EjGeom *g)
+static int ej_native_geometry(const IfsFsHostRuntimeV2 *h,uint32_t sector,EjGeom *g)
 {
-    uint8_t boot[512],oem[4096];
+    uint8_t boot[512];
     int rc=ifs_fs_host_read_bytes_v2(h,0u,boot,sizeof boot);
     if(rc!=IFS_FS_OK)return rc;
-    if(sector<512u || sector>sizeof oem)return IFS_FS_CORRUPT;
+    if(sector<512u || sector>4096u)return IFS_FS_CORRUPT;
     g->sector=sector;g->total=exfat_le64(boot+72);
     g->fat=exfat_le32(boot+80);g->heap=exfat_le32(boot+88);
     g->clusters=exfat_le32(boot+92);g->root=exfat_le32(boot+96);
@@ -50,15 +50,22 @@ static int ej_geometry(const IfsFsHostRuntimeV2 *h,uint32_t sector,EjGeom *g)
     g->spc=1u<<boot[109];
     if((uint64_t)g->spc*sector>UINT32_MAX)return IFS_FS_CORRUPT;
     g->unit=g->spc*sector;
-    rc=ej_read(h,g,9u,oem);if(rc!=IFS_FS_OK)return rc;
-    if(memcmp(oem,EJ_TAG,16u))return IFS_FS_NOT_FOUND;
-    if(g->fat<EJ_RESERVED || g->heap<=g->fat ||
-       g->clusters>0x7fffffedu || g->total>UINT32_MAX)
+    if(g->fat<24u || g->heap<=g->fat || g->heap>=g->total ||
+       g->clusters>0x7fffffedu || g->total>UINT32_MAX ||
+       g->root<2u || g->root>=g->clusters+2u ||
+       (uint64_t)g->heap+(uint64_t)g->clusters*g->spc>g->total)
         return IFS_FS_UNSUPPORTED;
     /* Exclude mutable volume flags/percentage from journal identity. */
     boot[106]=boot[107]=boot[112]=0u;
     g->identity=ej_crc(boot,sizeof boot);
     return IFS_FS_OK;
+}
+static int ej_geometry(const IfsFsHostRuntimeV2 *h,uint32_t sector,EjGeom *g)
+{
+    int rc=ej_native_geometry(h,sector,g);if(rc!=IFS_FS_OK)return rc;
+    uint8_t oem[4096];rc=ej_read(h,g,9u,oem);if(rc!=IFS_FS_OK)return rc;
+    if(memcmp(oem,EJ_TAG,16u))return IFS_FS_NOT_FOUND;
+    return g->fat<EJ_RESERVED?IFS_FS_CORRUPT:IFS_FS_OK;
 }
 static int ej_valid_header(uint8_t *p,const EjGeom *g)
 {

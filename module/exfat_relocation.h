@@ -218,7 +218,7 @@ static int er_plan(void *v,const char *path,uint32_t policy,void **out)
     const IfsFsHostRuntimeV2 *h=&s.host;
     uint32_t sector=0u,cluster=0u;
     int rc=geometry(h,&sector,&cluster);if(rc!=IFS_FS_OK)return rc;
-    EjGeom g;rc=ej_geometry(h,sector,&g);if(rc!=IFS_FS_OK)return rc;
+    EjGeom g;rc=ej_native_geometry(h,sector,&g);if(rc!=IFS_FS_OK)return rc;
     if(g.unit>ER_UNIT_MAX || sector!=h->logical_sector_bytes || sector!=h->physical_sector_bytes)
         return IFS_FS_UNSUPPORTED;
     uint8_t header[4096];rc=ej_select(h,&g,header);if(rc!=IFS_FS_OK)return rc;

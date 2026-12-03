@@ -673,7 +673,7 @@ static int allocation_map(void *v,uint64_t first,IfsFsAllocationRangeV2 *ranges,
     uint32_t sector=0u,cluster=0u,base_sector=0u,bytes=0u;
     EjGeom g;uint8_t header[4096];uint8_t *bitmap=NULL;
     int rc=geometry(h,&sector,&cluster);if(rc!=IFS_FS_OK)goto done;
-    rc=ej_geometry(h,sector,&g);if(rc!=IFS_FS_OK)goto done;
+    rc=ej_native_geometry(h,sector,&g);if(rc!=IFS_FS_OK)goto done;
     rc=ej_select(h,&g,header);if(rc!=IFS_FS_OK)goto done;
     if(exfat_le32(header+12)){rc=IFS_FS_CORRUPT;goto done;}
     uint64_t errors=0u;
