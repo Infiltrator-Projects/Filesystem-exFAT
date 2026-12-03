@@ -5,10 +5,9 @@
  * directly interoperable; stale FAT values in free/NoFatChain allocations
  * are not authoritative. No external process or legacy provider is used.
  *
- * This bounded first writer accepts flat namespaces and
- * enough disjoint free space to copy a file before retiring its source.
- * Directory trees, unknown extensions, overlarge redo sets and unavailable
- * contiguous destinations are rejected during read-only planning.
+ * Directory trees are walked from their native stream entry sets.  Unknown
+ * extensions, overlarge redo sets and unavailable contiguous destinations
+ * are rejected during read-only planning.
  */
 #ifndef IFS_EXFAT_RELOCATION_H
 #define IFS_EXFAT_RELOCATION_H
@@ -17,14 +16,20 @@
 #define ER_UNIT_MAX (1024u*1024u)
 typedef struct {
     uint64_t offset,size,hash;
-    uint32_t entries,count,target,reserve;
+    uint32_t directory,entries,count,target,reserve;
     uint32_t *chain;
 } ErFile;
 typedef struct {
-    EjGeom g;
-    uint32_t bitmap_base,bitmap_bytes,bitmap_size,root_count,root_size;
-    uint8_t *bitmap,*root;
+    uint32_t size,sector_count;
+    uint8_t *data;
     uint32_t *sectors;
+} ErDirectory;
+typedef struct {
+    EjGeom g;
+    uint32_t bitmap_base,bitmap_bytes,bitmap_size;
+    uint8_t *bitmap;
+    ErDirectory *directories;
+    uint32_t directory_count,directory_capacity;
     ErFile *files;
     uint32_t file_count,capacity,policy;
     int executed;
@@ -41,9 +46,14 @@ static void er_destroy(ErPlan *p)
             if(p->files[i].chain)h->release(h->context,p->files[i].chain);
         h->release(h->context,p->files);
     }
+    if(p->directories){
+        for(uint32_t i=0u;i<p->directory_count;++i){
+            if(p->directories[i].data)h->release(h->context,p->directories[i].data);
+            if(p->directories[i].sectors)h->release(h->context,p->directories[i].sectors);
+        }
+        h->release(h->context,p->directories);
+    }
     if(p->bitmap)h->release(h->context,p->bitmap);
-    if(p->root)h->release(h->context,p->root);
-    if(p->sectors)h->release(h->context,p->sectors);
     h->release(h->context,p);
 }
 static void er_discard(void)
@@ -67,33 +77,65 @@ static uint16_t er_checksum(const uint8_t *entry,uint32_t n)
         if(i!=2u && i!=3u)sum=(uint16_t)(((sum>>1)|(sum<<15))+entry[i]);
     return sum;
 }
-static int er_root(ErPlan *p)
+static int er_grow_directories(ErPlan *p)
+{
+    const IfsFsHostRuntimeV2 *h=&s.host;
+    uint32_t capacity=p->directory_capacity?p->directory_capacity*2u:
+        (p->g.clusters<16u?p->g.clusters:16u);
+    if(capacity<p->directory_capacity || capacity>p->g.clusters)
+        capacity=p->g.clusters;
+    if(capacity==p->directory_capacity)return IFS_FS_UNSUPPORTED;
+    ErDirectory *next=h->allocate(h->context,(size_t)capacity*sizeof(*next));
+    if(!next)return IFS_FS_NO_MEMORY;
+    memset(next,0,(size_t)capacity*sizeof(*next));
+    if(p->directories){
+        memcpy(next,p->directories,(size_t)p->directory_count*sizeof(*next));
+        h->release(h->context,p->directories);
+    }
+    p->directories=next;p->directory_capacity=capacity;return IFS_FS_OK;
+}
+static int er_load_directory(ErPlan *p,uint32_t first,uint64_t bytes,
+                             int contiguous,uint32_t *index)
 {
     const IfsFsHostRuntimeV2 *h=&s.host;const EjGeom *g=&p->g;
-    uint32_t c=g->root,count=0u;
-    for(;;){
-        if(er_cancel(h))return IFS_FS_BUSY;
-        if(c<2u || c>=g->clusters+2u || count>=g->clusters)
-            return IFS_FS_CORRUPT;
-        ++count;
-        if((uint64_t)count*g->unit>ER_ROOT_MAX)return IFS_FS_UNSUPPORTED;
-        int rc=ej_next(h,g,c,&c);if(rc!=IFS_FS_OK)return rc;
-        if(c>=0x7ffffff8u)break;
+    uint32_t count=0u,c=first;
+    if(bytes){
+        uint64_t blocks=bytes/g->unit+(bytes%g->unit!=0u);
+        if(blocks>g->clusters || blocks*g->unit>ER_ROOT_MAX)return IFS_FS_UNSUPPORTED;
+        count=(uint32_t)blocks;
+    } else {
+        for(;;){
+            if(er_cancel(h))return IFS_FS_BUSY;
+            if(c<2u || c>=g->clusters+2u || count>=g->clusters)return IFS_FS_CORRUPT;
+            if(++count>ER_ROOT_MAX/g->unit)return IFS_FS_UNSUPPORTED;
+            int rc=ej_next(h,g,c,&c);if(rc!=IFS_FS_OK)return rc;
+            if(c>=0x7ffffff8u)break;
+        }
     }
-    p->root_size=count*g->unit;p->root_count=count*g->spc;
-    p->root=h->allocate(h->context,p->root_size);
-    p->sectors=h->allocate(h->context,(size_t)p->root_count*sizeof(*p->sectors));
-    if(!p->root || !p->sectors)return IFS_FS_NO_MEMORY;
-    c=g->root;
+    if(!count)return IFS_FS_CORRUPT;
+    if(p->directory_count==p->directory_capacity){
+        int rc=er_grow_directories(p);if(rc!=IFS_FS_OK)return rc;
+    }
+    ErDirectory *d=&p->directories[p->directory_count];
+    uint32_t allocated=count*g->unit;
+    d->size=bytes?(uint32_t)bytes:allocated;d->sector_count=count*g->spc;
+    d->data=h->allocate(h->context,allocated);
+    d->sectors=h->allocate(h->context,(size_t)d->sector_count*sizeof(*d->sectors));
+    if(!d->data || !d->sectors)return IFS_FS_NO_MEMORY;
+    c=first;
     for(uint32_t i=0u;i<count;++i){
+        if(c<2u || c>=g->clusters+2u)return IFS_FS_CORRUPT;
         uint64_t start=ej_cluster_sector(g,c);
-        for(uint32_t j=0u;j<g->spc;++j)p->sectors[i*g->spc+j]=(uint32_t)(start+j);
+        for(uint32_t j=0u;j<g->spc;++j)d->sectors[i*g->spc+j]=(uint32_t)(start+j);
         int rc=ifs_fs_host_read_bytes_v2(h,start*g->sector,
-                    p->root+(size_t)i*g->unit,g->unit);
+                    d->data+(size_t)i*g->unit,g->unit);
         if(rc!=IFS_FS_OK)return rc;
-        rc=ej_next(h,g,c,&c);if(rc!=IFS_FS_OK)return rc;
+        if(i+1u<count){
+            if(contiguous)++c;
+            else {rc=ej_next(h,g,c,&c);if(rc!=IFS_FS_OK)return rc;}
+        }
     }
-    return IFS_FS_OK;
+    *index=p->directory_count++;return IFS_FS_OK;
 }
 static int er_file_chain(ErPlan *p,ErFile *f,const uint8_t *stream,uint8_t *data)
 {
@@ -136,6 +178,7 @@ static int er_unique(uint32_t *items,uint32_t *n,uint32_t value)
 static int er_fits(const ErPlan *p,const ErFile *f)
 {
     const EjGeom *g=&p->g;
+    const ErDirectory *d=&p->directories[f->directory];
     uint32_t items[EJ_MAX_PATCH],n=0u;
     for(uint32_t i=0u;i<f->count;++i){
         uint32_t a=p->bitmap_base+(f->chain[i]-2u)/8u/g->sector;
@@ -143,44 +186,79 @@ static int er_fits(const ErPlan *p,const ErFile *f)
         if(!er_unique(items,&n,a)||!er_unique(items,&n,b))return 0;
     }
     for(uint64_t k=f->offset/g->sector;k<=(f->offset+f->entries*32u-1u)/g->sector;++k)
-        if(!er_unique(items,&n,p->sectors[k]))return 0;
+        if(!er_unique(items,&n,d->sectors[k]))return 0;
     return EJ_RECORD+n*8u<=g->sector;
 }
-static int er_scan(ErPlan *p,uint8_t *scratch)
+static int er_grow_files(ErPlan *p)
 {
-    const IfsFsHostRuntimeV2 *h=&s.host;const EjGeom *g=&p->g;
-    p->capacity=p->root_size/96u+1u;
-    p->files=h->allocate(h->context,(size_t)p->capacity*sizeof(*p->files));
-    if(!p->files)return IFS_FS_NO_MEMORY;
-    memset(p->files,0,(size_t)p->capacity*sizeof(*p->files));
-    for(uint32_t at=0u;at<p->root_size;){
+    const IfsFsHostRuntimeV2 *h=&s.host;
+    uint32_t capacity=p->capacity?p->capacity*2u:
+        (p->g.clusters<64u?p->g.clusters:64u);
+    if(capacity<p->capacity || capacity>p->g.clusters)capacity=p->g.clusters;
+    if(capacity==p->capacity)return IFS_FS_UNSUPPORTED;
+    ErFile *next=h->allocate(h->context,(size_t)capacity*sizeof(*next));
+    if(!next)return IFS_FS_NO_MEMORY;
+    memset(next,0,(size_t)capacity*sizeof(*next));
+    if(p->files){
+        memcpy(next,p->files,(size_t)p->file_count*sizeof(*next));
+        h->release(h->context,p->files);
+    }
+    p->files=next;p->capacity=capacity;return IFS_FS_OK;
+}
+static int er_scan_directory(ErPlan *p,uint32_t directory,uint8_t *scratch,unsigned depth)
+{
+    const IfsFsHostRuntimeV2 *h=&s.host;
+    if(depth>64u || directory>=p->directory_count)return IFS_FS_UNSUPPORTED;
+    for(uint32_t at=0u;;){
+        ErDirectory *d=&p->directories[directory];
+        if(at>=d->size)break;
         if(er_cancel(h))return IFS_FS_BUSY;
-        uint8_t *entry=p->root+at;
+        uint8_t *entry=d->data+at;
         if(!entry[0])break;
         if(!(entry[0]&0x80u) || entry[0]==0x81u || entry[0]==0x82u ||
            entry[0]==0x83u || entry[0]==0xa0u){at+=32u;continue;}
-        if(entry[0]!=0x85u || (entry[4]&0x10u))return IFS_FS_UNSUPPORTED;
+        if(entry[0]!=0x85u)return IFS_FS_UNSUPPORTED;
         uint32_t n=(uint32_t)entry[1]+1u;
-        if(n<3u || n>19u || n*32u>p->root_size-at || entry[32]!=0xc0u ||
+        if(n<3u || n>19u || n*32u>d->size-at || entry[32]!=0xc0u ||
            er_checksum(entry,n*32u)!=((uint16_t)entry[2]|((uint16_t)entry[3]<<8)))
             return IFS_FS_CORRUPT;
         const uint32_t names=entry[35];
         if(!names || n!=2u+(names+14u)/15u)return IFS_FS_CORRUPT;
         for(uint32_t i=2u;i<n;++i)if(entry[i*32u]!=0xc1u)return IFS_FS_UNSUPPORTED;
-        if(p->file_count>=p->capacity)return IFS_FS_CORRUPT;
-        ErFile *f=&p->files[p->file_count++];
-        f->offset=at;f->entries=n;
-        int rc=er_file_chain(p,f,entry+32,scratch);if(rc!=IFS_FS_OK)return rc;
-        f->reserve=p->policy?(f->count+9u)/10u:0u;
+        uint8_t *stream=entry+32;
+        if(entry[4]&0x10u){
+            uint64_t bytes=exfat_le64(stream+24),valid=exfat_le64(stream+8);
+            uint32_t first=exfat_le32(stream+20);
+            if(valid>bytes || !bytes || !(stream[1]&1u) || (stream[1]&~3u))
+                return IFS_FS_CORRUPT;
+            uint32_t child=0u;
+            int rc=er_load_directory(p,first,bytes,(stream[1]&2u)!=0u,&child);
+            if(rc!=IFS_FS_OK)return rc;
+            rc=er_scan_directory(p,child,scratch,depth+1u);if(rc!=IFS_FS_OK)return rc;
+        } else {
+            if(p->file_count==p->capacity){
+                int rc=er_grow_files(p);if(rc!=IFS_FS_OK)return rc;
+            }
+            ErFile *f=&p->files[p->file_count++];
+            f->directory=directory;f->offset=at;f->entries=n;
+            int rc=er_file_chain(p,f,stream,scratch);if(rc!=IFS_FS_OK)return rc;
+            f->reserve=p->policy?(f->count+9u)/10u:0u;
+        }
         at+=n*32u;
     }
+    return IFS_FS_OK;
+}
+static int er_scan(ErPlan *p,uint8_t *scratch)
+{
+    const IfsFsHostRuntimeV2 *h=&s.host;const EjGeom *g=&p->g;
+    int rc=er_scan_directory(p,0u,scratch,0u);if(rc!=IFS_FS_OK)return rc;
     /* Simulate exact future allocation order. A destination must be
      * unallocated before the associated file's commit. Source clusters
      * become available only after that move; growth gaps remain excluded. */
     uint8_t *sim=h->allocate(h->context,p->bitmap_size);
     if(!sim)return IFS_FS_NO_MEMORY;
     memcpy(sim,p->bitmap,p->bitmap_size);
-    int rc=IFS_FS_OK;
+    rc=IFS_FS_OK;
     for(uint32_t i=0u;i<p->file_count;++i){
         ErFile *f=&p->files[i];if(!f->count)continue;
         uint32_t need=f->count+f->reserve;
@@ -241,7 +319,9 @@ static int er_plan(void *v,const char *path,uint32_t policy,void **out)
     if(!p->bitmap || !data){rc=IFS_FS_NO_MEMORY;goto done;}
     rc=ifs_fs_host_read_bytes_v2(h,(uint64_t)p->bitmap_base*sector,p->bitmap,p->bitmap_size);
     if(rc!=IFS_FS_OK)goto done;
-    rc=er_root(p);if(rc!=IFS_FS_OK)goto done;
+    uint32_t root=0u;rc=er_load_directory(p,g.root,0u,0,&root);
+    if(rc!=IFS_FS_OK)goto done;
+    if(root){rc=IFS_FS_CORRUPT;goto done;}
     rc=er_scan(p,data);if(rc!=IFS_FS_OK)goto done;
     er_active=p;er_token=++er_generation;*out=(void *)er_token;p=NULL;
 done:
@@ -258,15 +338,19 @@ static int er_unchanged(const ErPlan *p)
         int rc=ej_read(h,g,p->bitmap_base+n,raw);if(rc!=IFS_FS_OK)return rc;
         if(memcmp(raw,p->bitmap+(size_t)n*g->sector,g->sector))return IFS_FS_CORRUPT;
     }
-    for(uint32_t n=0u;n<p->root_count;++n){
-        int rc=ej_read(h,g,p->sectors[n],raw);if(rc!=IFS_FS_OK)return rc;
-        if(memcmp(raw,p->root+(size_t)n*g->sector,g->sector))return IFS_FS_CORRUPT;
+    for(uint32_t i=0u;i<p->directory_count;++i){
+        const ErDirectory *d=&p->directories[i];
+        for(uint32_t n=0u;n<d->sector_count;++n){
+            int rc=ej_read(h,g,d->sectors[n],raw);if(rc!=IFS_FS_OK)return rc;
+            if(memcmp(raw,d->data+(size_t)n*g->sector,g->sector))return IFS_FS_CORRUPT;
+        }
     }
     return IFS_FS_OK;
 }
 static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint8_t *after,uint64_t *moved)
 {
     const IfsFsHostRuntimeV2 *h=&s.host;const EjGeom *g=&p->g;
+    ErDirectory *d=&p->directories[f->directory];
     int unchanged=1;
     for(uint32_t j=0u;j<f->count;++j)
         if(f->chain[j]!=f->target+j){unchanged=0;break;}
@@ -294,7 +378,7 @@ static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint8_t *after,uint64_t *mo
     if(hash!=f->hash)return IFS_FS_IO_ERROR;
     memcpy(after,p->bitmap,p->bitmap_size);
     for(uint32_t j=0u;j<f->count;++j)er_set(after,f->target+j,1);
-    uint8_t *entry=p->root+f->offset;
+    uint8_t *entry=d->data+f->offset;
     entry[33]|=2u;ej_put32(entry+52,f->target);
     uint16_t sum=er_checksum(entry,f->entries*32u);
     entry[2]=(uint8_t)sum;entry[3]=(uint8_t)(sum>>8);
@@ -308,7 +392,7 @@ static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint8_t *after,uint64_t *mo
     uint32_t bitmap_n=n;
     for(uint64_t j=f->offset/g->sector;j<=(f->offset+f->entries*32u-1u)/g->sector;++j){
         if(n==EJ_MAX_PATCH)return IFS_FS_UNSUPPORTED;
-        patches[n++]=(EjPatch){p->sectors[j],p->root+j*g->sector};
+        patches[n++]=(EjPatch){d->sectors[j],d->data+j*g->sector};
     }
     if(s.journal_present){
         for(uint32_t j=0u;j<f->count;++j)er_set(after,f->chain[j],0);
