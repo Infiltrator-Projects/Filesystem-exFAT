@@ -5,7 +5,7 @@
  * directly interoperable; stale FAT values in free/NoFatChain allocations
  * are not authoritative. No external process or legacy provider is used.
  *
- * This bounded first writer accepts journal-enabled flat namespaces and
+ * This bounded first writer accepts flat namespaces and
  * enough disjoint free space to copy a file before retiring its source.
  * Directory trees, unknown extensions, overlarge redo sets and unavailable
  * contiguous destinations are rejected during read-only planning.
@@ -199,7 +199,7 @@ static int er_scan(ErPlan *p,uint8_t *scratch)
                 if(run==need){f->target=k+1u-need;break;}
             }
             if(!f->target){rc=IFS_FS_NO_SPACE;break;}
-            if(!er_fits(p,f)){rc=IFS_FS_UNSUPPORTED;break;}
+            if(s.journal_present && !er_fits(p,f)){rc=IFS_FS_UNSUPPORTED;break;}
             for(uint32_t j=0u;j<f->count;++j)er_set(sim,f->chain[j],0);
         }
         for(uint32_t j=0u;j<need;++j)er_set(sim,f->target+j,1);
@@ -212,7 +212,7 @@ static int er_plan(void *v,const char *path,uint32_t policy,void **out)
     if(!out)return IFS_FS_INVALID;
     *out=NULL;
     if(!live(v)||!path)return IFS_FS_INVALID;
-    if(strcmp(path,"/") || (policy!=0u && policy!=10u) || !s.journal_present)
+    if(strcmp(path,"/") || (policy!=0u && policy!=10u))
         return IFS_FS_UNSUPPORTED;
     if(er_active || er_generation==UINTPTR_MAX)return IFS_FS_BUSY;
     const IfsFsHostRuntimeV2 *h=&s.host;
@@ -221,8 +221,13 @@ static int er_plan(void *v,const char *path,uint32_t policy,void **out)
     EjGeom g;rc=ej_native_geometry(h,sector,&g);if(rc!=IFS_FS_OK)return rc;
     if(g.unit>ER_UNIT_MAX || sector!=h->logical_sector_bytes || sector!=h->physical_sector_bytes)
         return IFS_FS_UNSUPPORTED;
-    uint8_t header[4096];rc=ej_select(h,&g,header);if(rc!=IFS_FS_OK)return rc;
-    if(exfat_le32(header+12))return IFS_FS_CORRUPT;
+    if(s.journal_present){
+        uint8_t header[4096];rc=ej_select(h,&g,header);if(rc!=IFS_FS_OK)return rc;
+        if(exfat_le32(header+12))return IFS_FS_CORRUPT;
+    } else {
+        int dirty=0;rc=ej_is_dirty(h,&g,&dirty);if(rc!=IFS_FS_OK)return rc;
+        if(dirty)return IFS_FS_CORRUPT;
+    }
     uint64_t errors=0u;rc=ifs_exfat_engine_check(h,&errors);
     if(rc!=IFS_FS_OK || errors)return rc!=IFS_FS_OK?rc:IFS_FS_CORRUPT;
     ErPlan *p=h->allocate(h->context,sizeof(*p));
@@ -288,9 +293,7 @@ static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint8_t *after,uint64_t *mo
     }
     if(hash!=f->hash)return IFS_FS_IO_ERROR;
     memcpy(after,p->bitmap,p->bitmap_size);
-    for(uint32_t j=0u;j<f->count;++j){
-        er_set(after,f->chain[j],0);er_set(after,f->target+j,1);
-    }
+    for(uint32_t j=0u;j<f->count;++j)er_set(after,f->target+j,1);
     uint8_t *entry=p->root+f->offset;
     entry[33]|=2u;ej_put32(entry+52,f->target);
     uint16_t sum=er_checksum(entry,f->entries*32u);
@@ -302,11 +305,36 @@ static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint8_t *after,uint64_t *mo
         if(n==EJ_MAX_PATCH)return IFS_FS_UNSUPPORTED;
         patches[n++]=(EjPatch){p->bitmap_base+j,after+at};
     }
+    uint32_t bitmap_n=n;
     for(uint64_t j=f->offset/g->sector;j<=(f->offset+f->entries*32u-1u)/g->sector;++j){
         if(n==EJ_MAX_PATCH)return IFS_FS_UNSUPPORTED;
         patches[n++]=(EjPatch){p->sectors[j],p->root+j*g->sector};
     }
-    rc=ej_commit(h,g,patches,n);if(rc!=IFS_FS_OK)return rc;
+    if(s.journal_present){
+        for(uint32_t j=0u;j<f->count;++j)er_set(after,f->chain[j],0);
+        rc=ej_commit(h,g,patches,n);if(rc!=IFS_FS_OK)return rc;
+    } else {
+        /* Native exFAT ordering: first make the replacement allocation
+         * reachable, then publish its entry set, and only then retire the
+         * old allocation.  A power loss can leak clusters but cannot leave
+         * a live stream pointing at free storage; the dirty flag retains
+         * the recovery obligation. */
+        for(uint32_t j=0u;j<bitmap_n;++j){
+            rc=ej_write(h,g,patches[j].sector,patches[j].data);if(rc!=IFS_FS_OK)return rc;
+        }
+        rc=ej_flush(h);if(rc!=IFS_FS_OK)return rc;
+        for(uint32_t j=bitmap_n;j<n;++j){
+            rc=ej_write(h,g,patches[j].sector,patches[j].data);if(rc!=IFS_FS_OK)return rc;
+        }
+        rc=ej_flush(h);if(rc!=IFS_FS_OK)return rc;
+        for(uint32_t j=0u;j<f->count;++j)er_set(after,f->chain[j],0);
+        for(uint32_t j=0u;j<p->bitmap_size/g->sector;++j){
+            size_t at=(size_t)j*g->sector;
+            if(!memcmp(p->bitmap+at,after+at,g->sector))continue;
+            rc=ej_write(h,g,p->bitmap_base+j,after+at);if(rc!=IFS_FS_OK)return rc;
+        }
+        rc=ej_flush(h);if(rc!=IFS_FS_OK)return rc;
+    }
     memcpy(p->bitmap,after,p->bitmap_size);
     *moved+=f->size;return IFS_FS_OK;
 }
@@ -323,6 +351,7 @@ static int er_execute(void *v,void *plan,uint64_t *moved)
     /* Raw on-disk transactions must never race a stale native cache. */
     if(ifs_exfat_engine_unmount()){rc=IFS_FS_IO_ERROR;goto done;}
     s.engine_attached=0;p->executed=-1;
+    if(!s.journal_present){rc=ej_volume_dirty(h,g,1);if(rc!=IFS_FS_OK)goto fault;}
     for(uint32_t i=0u;i<p->file_count;++i){
         if(!p->files[i].count)continue;
         rc=er_move(p,&p->files[i],data,after,moved);
@@ -332,6 +361,11 @@ static int er_execute(void *v,void *plan,uint64_t *moved)
         IfsFatfsIo io=native(h,g->sector);
         if(ifs_exfat_engine_mount(&io)){rc=IFS_FS_IO_ERROR;goto fault;}
         s.engine_attached=1;
+    }
+    if(!s.journal_present){
+        uint64_t errors=0u;rc=ifs_exfat_engine_check(h,&errors);
+        if(rc!=IFS_FS_OK || errors){if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;goto fault;}
+        rc=ej_volume_dirty(h,g,0);if(rc!=IFS_FS_OK)goto fault;
     }
     p->executed=1;rc=IFS_FS_OK;goto done;
 fault:

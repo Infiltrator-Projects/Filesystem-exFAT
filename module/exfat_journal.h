@@ -106,6 +106,36 @@ static int ej_write(const IfsFsHostRuntimeV2 *h,const EjGeom *g,uint64_t sector,
 }
 static int ej_flush(const IfsFsHostRuntimeV2 *h)
 {return h->flush(h->context)?IFS_FS_IO_ERROR:IFS_FS_OK;}
+/* VolumeFlags is deliberately outside the boot checksum.  Publish the
+ * standard dirty bit to both boot copies around native metadata surgery;
+ * primary-first when asserting it, backup-first when clearing it. */
+static int ej_volume_dirty(const IfsFsHostRuntimeV2 *h,const EjGeom *g,int dirty)
+{
+    uint8_t boot[4096],check[4096];
+    if(!ej_writable(h,g))return IFS_FS_ACCESS;
+    const uint32_t first=dirty?0u:12u,second=dirty?12u:0u;
+    for(uint32_t pass=0u;pass<2u;++pass){
+        uint32_t sector=pass?second:first;
+        int rc=ej_read(h,g,sector,boot);if(rc!=IFS_FS_OK)return rc;
+        uint16_t flags=(uint16_t)boot[106]|((uint16_t)boot[107]<<8);
+        flags=dirty?(uint16_t)(flags|2u):(uint16_t)(flags&~2u);
+        boot[106]=(uint8_t)flags;boot[107]=(uint8_t)(flags>>8);
+        rc=ej_write(h,g,sector,boot);if(rc!=IFS_FS_OK)return rc;
+        rc=ej_flush(h);if(rc!=IFS_FS_OK)return rc;
+        rc=ej_read(h,g,sector,check);if(rc!=IFS_FS_OK)return rc;
+        if(memcmp(boot,check,g->sector))return IFS_FS_IO_ERROR;
+    }
+    return IFS_FS_OK;
+}
+static int ej_is_dirty(const IfsFsHostRuntimeV2 *h,const EjGeom *g,int *dirty)
+{
+    uint8_t main[4096],backup[4096];
+    int rc=ej_read(h,g,0u,main);if(rc!=IFS_FS_OK)return rc;
+    rc=ej_read(h,g,12u,backup);if(rc!=IFS_FS_OK)return rc;
+    uint16_t a=(uint16_t)main[106]|((uint16_t)main[107]<<8);
+    uint16_t b=(uint16_t)backup[106]|((uint16_t)backup[107]<<8);
+    *dirty=((a|b)&2u)!=0u;return IFS_FS_OK;
+}
 static int ej_next(const IfsFsHostRuntimeV2 *h,const EjGeom *g,uint32_t c,uint32_t *next)
 {
     uint8_t raw[4];
