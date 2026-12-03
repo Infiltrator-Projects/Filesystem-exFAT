@@ -27,7 +27,7 @@ The hosted native Common V2 descriptor exposes CORE namespace and file operation
 
 ## 4. Integrity, mutation, allocation and recovery
 
-Exclusive durable host I/O is required for writing. Hosted and freestanding qualification are separate; do not infer production BOOT acceptance, arbitrary relocation or recovery from ordinary file operations. For destructive operations, require the applicable exclusive writable host, durability contract and format-specific validation. Never silently substitute a kernel or FUSE driver or treat a rejected or unavailable operation as success. Preserve original disk-format semantics; relocation and recovery are separate from ordinary file I/O.
+Exclusive durable host I/O is required for writing. Ordinary namespace mutations and whole-file relocation publish the native exFAT VolumeDirty flag to both boot copies, order data before allocation and entry-set publication, and clear the flag only after durable completion. Relocation walks nested native directories, handles both FAT-chained and NoFatChain streams, and does not reserve private journal sectors. Interrupted native relocation is recovered by reconstructing allocation ownership from the complete reachable namespace before the dirty flag is cleared. The legacy tagged redo reader remains solely for backward recovery of media created by older releases. Hosted and freestanding qualification are separate; do not infer production BOOT acceptance from hosted implementation completion. Never silently substitute a kernel or FUSE driver or treat a rejected or unavailable operation as success.
 
 ## 5. Build, installation and release
 
