@@ -404,17 +404,194 @@ static int er_verify(void *v,void *plan)
 done:
     h->release(h->context,data);return rc;
 }
+typedef struct {
+    const IfsFsHostRuntimeV2 *h;
+    const EjGeom *g;
+    uint8_t *map;
+    uint32_t map_bytes;
+    uint64_t directories;
+} ErRepair;
+typedef struct {
+    ErRepair *repair;
+    uint8_t *cluster;
+    uint32_t current,slot,slots;
+    uint64_t remaining;
+    int contiguous,loaded,ended;
+} ErIterator;
+static int er_repair_directory(ErRepair *r,uint32_t first,uint64_t bytes,
+                               int contiguous,unsigned depth);
+static int er_repair_mark(ErRepair *r,uint32_t cluster)
+{
+    if(cluster<2u || cluster>=r->g->clusters+2u)return IFS_FS_CORRUPT;
+    uint32_t bit=cluster-2u;
+    if(bit/8u>=r->map_bytes || (r->map[bit/8u]&(1u<<(bit%8u))))
+        return IFS_FS_CORRUPT;
+    r->map[bit/8u]|=(uint8_t)(1u<<(bit%8u));return IFS_FS_OK;
+}
+static int er_repair_stream(ErRepair *r,uint32_t first,uint64_t bytes,int contiguous)
+{
+    const EjGeom *g=r->g;
+    uint64_t count=bytes/g->unit+(bytes%g->unit!=0u);
+    if(!count)return first?IFS_FS_CORRUPT:IFS_FS_OK;
+    if(count>g->clusters)return IFS_FS_CORRUPT;
+    uint32_t cluster=first;
+    for(uint64_t i=0u;i<count;++i){
+        int rc=er_repair_mark(r,cluster);if(rc!=IFS_FS_OK)return rc;
+        if(i+1u==count)break;
+        if(contiguous){++cluster;continue;}
+        rc=ej_next(r->h,g,cluster,&cluster);if(rc!=IFS_FS_OK)return rc;
+        if(cluster>=0x7ffffff8u)return IFS_FS_CORRUPT;
+    }
+    if(!contiguous){
+        uint32_t next=0u;int rc=ej_next(r->h,g,cluster,&next);
+        if(rc!=IFS_FS_OK)return rc;
+        if(next<0x7ffffff8u)return IFS_FS_CORRUPT;
+    }
+    return IFS_FS_OK;
+}
+static int er_iterator_load(ErIterator *it)
+{
+    const EjGeom *g=it->repair->g;
+    if(it->loaded){
+        if(it->remaining==0u){it->ended=1;return IFS_FS_OK;}
+        if(it->contiguous)++it->current;
+        else {
+            uint32_t next=0u;
+            int rc=ej_next(it->repair->h,g,it->current,&next);
+            if(rc!=IFS_FS_OK)return rc;
+            if(next>=0x7ffffff8u){
+                if(it->remaining==UINT64_MAX){it->ended=1;return IFS_FS_OK;}
+                return IFS_FS_CORRUPT;
+            }
+            it->current=next;
+        }
+    }
+    int rc=er_repair_mark(it->repair,it->current);if(rc!=IFS_FS_OK)return rc;
+    rc=ifs_fs_host_read_bytes_v2(it->repair->h,
+        ej_cluster_sector(g,it->current)*g->sector,it->cluster,g->unit);
+    if(rc!=IFS_FS_OK)return rc;
+    it->slot=0u;it->loaded=1;return IFS_FS_OK;
+}
+/* Return 1 for an entry, 0 at a clean end, or a Common V2 error negated. */
+static int er_iterator_next(ErIterator *it,uint8_t out[32])
+{
+    if(it->ended)return 0;
+    if(!it->loaded || it->slot==it->slots){
+        int rc=er_iterator_load(it);if(rc!=IFS_FS_OK)return -rc;
+        if(it->ended)return 0;
+    }
+    if(it->remaining!=UINT64_MAX && it->remaining<32u){
+        it->ended=1;return it->remaining? -IFS_FS_CORRUPT:0;
+    }
+    memcpy(out,it->cluster+(size_t)it->slot*32u,32u);++it->slot;
+    if(it->remaining!=UINT64_MAX)it->remaining-=32u;
+    if(!out[0])it->ended=1;
+    return out[0]?1:0;
+}
+static int er_repair_directory(ErRepair *r,uint32_t first,uint64_t bytes,
+                               int contiguous,unsigned depth)
+{
+    if(depth>64u || ++r->directories>r->g->clusters)return IFS_FS_UNSUPPORTED;
+    uint8_t *buffer=r->h->allocate(r->h->context,r->g->unit);
+    if(!buffer)return IFS_FS_NO_MEMORY;
+    ErIterator it={r,buffer,first,0u,r->g->unit/32u,
+                   bytes?bytes:UINT64_MAX,contiguous,0,0};
+    uint8_t set[19u*32u];int rc=IFS_FS_OK;
+    for(;;){
+        int got=er_iterator_next(&it,set);
+        if(got<0){rc=-got;break;}if(!got)break;
+        if(!(set[0]&0x80u))continue;
+        if(set[0]==0x81u || set[0]==0x82u){
+            if(depth){rc=IFS_FS_CORRUPT;break;}
+            uint32_t cluster=exfat_le32(set+20);uint64_t length=exfat_le64(set+24);
+            rc=er_repair_stream(r,cluster,length,1);if(rc!=IFS_FS_OK)break;
+            continue;
+        }
+        if(set[0]==0x83u || set[0]==0xa0u)continue;
+        if(set[0]!=0x85u){rc=IFS_FS_UNSUPPORTED;break;}
+        uint32_t count=(uint32_t)set[1]+1u;
+        if(count<3u || count>19u){rc=IFS_FS_CORRUPT;break;}
+        for(uint32_t n=1u;n<count;++n){
+            got=er_iterator_next(&it,set+n*32u);
+            if(got<0){rc=-got;break;}if(!got){rc=IFS_FS_CORRUPT;break;}
+        }
+        if(rc!=IFS_FS_OK)break;
+        if(set[32]!=0xc0u || er_checksum(set,count*32u)!=
+           ((uint16_t)set[2]|((uint16_t)set[3]<<8))){rc=IFS_FS_CORRUPT;break;}
+        uint8_t *stream=set+32u;
+        uint64_t length=exfat_le64(stream+24),valid=exfat_le64(stream+8);
+        uint32_t cluster=exfat_le32(stream+20);
+        if(valid>length || !(stream[1]&1u) || (stream[1]&~3u)){
+            rc=IFS_FS_CORRUPT;break;
+        }
+        int nofat=(stream[1]&2u)!=0u;
+        if(set[4]&0x10u)
+            rc=length?er_repair_directory(r,cluster,length,nofat,depth+1u):IFS_FS_OK;
+        else rc=er_repair_stream(r,cluster,length,nofat);
+        if(rc!=IFS_FS_OK)break;
+    }
+    r->h->release(r->h->context,buffer);return rc;
+}
+static int er_rebuild_bitmap(const IfsFsHostRuntimeV2 *h,const EjGeom *g,
+                             uint64_t *changed)
+{
+    uint32_t base=0u,bytes=0u;int rc=ej_bitmap(h,g,&base,&bytes);
+    if(rc!=IFS_FS_OK)return rc;
+    if(!bytes || bytes>ER_BITMAP_MAX)return IFS_FS_UNSUPPORTED;
+    uint32_t size=(bytes+g->sector-1u)/g->sector*g->sector;
+    uint8_t *old=h->allocate(h->context,size),*map=h->allocate(h->context,size);
+    if(!old || !map){rc=IFS_FS_NO_MEMORY;goto done;}
+    rc=ifs_fs_host_read_bytes_v2(h,(uint64_t)base*g->sector,old,size);
+    if(rc!=IFS_FS_OK)goto done;
+    memset(map,0,size);if(size>bytes)memcpy(map+bytes,old+bytes,size-bytes);
+    ErRepair repair={h,g,map,bytes,0u};
+    rc=er_repair_directory(&repair,g->root,0u,0,0u);if(rc!=IFS_FS_OK)goto done;
+    *changed=0u;
+    for(uint32_t i=0u;i<bytes;++i){
+        uint8_t delta=(uint8_t)(old[i]^map[i]);
+        for(;delta;delta&=(uint8_t)(delta-1u))++*changed;
+    }
+    if(!*changed){rc=IFS_FS_OK;goto done;}
+    for(uint32_t n=0u;n<size/g->sector;++n){
+        size_t at=(size_t)n*g->sector;
+        if(!memcmp(old+at,map+at,g->sector))continue;
+        rc=ej_write(h,g,base+n,map+at);if(rc!=IFS_FS_OK)goto done;
+    }
+    rc=ej_flush(h);
+done:
+    if(old)h->release(h->context,old);
+    if(map)h->release(h->context,map);
+    return rc;
+}
 static int er_recover(void *v,uint32_t flags,uint64_t *repaired)
 {
     if(!repaired)return IFS_FS_INVALID;
     *repaired=0u;
     if(!live(v) || flags)return IFS_FS_INVALID;
     if(!s.writable)return IFS_FS_ACCESS;
-    if(!s.journal_present)return IFS_FS_UNSUPPORTED;
     if(er_active)return IFS_FS_BUSY;
-    uint64_t errors=0u;int rc=ifs_exfat_engine_check(&s.host,&errors);
-    if(rc!=IFS_FS_OK || errors)return rc!=IFS_FS_OK?rc:IFS_FS_CORRUPT;
-    *repaired=s.recovered;s.recovered=0u;return IFS_FS_OK;
+    uint32_t sector=0u,cluster=0u;int rc=geometry(&s.host,&sector,&cluster);
+    if(rc!=IFS_FS_OK)return rc;
+    EjGeom g;rc=ej_native_geometry(&s.host,sector,&g);if(rc!=IFS_FS_OK)return rc;
+    int dirty=0;rc=ej_is_dirty(&s.host,&g,&dirty);if(rc!=IFS_FS_OK)return rc;
+    if(!dirty){*repaired=s.recovered;s.recovered=0u;return IFS_FS_OK;}
+    if(ifs_exfat_engine_unmount())return IFS_FS_IO_ERROR;
+    s.engine_attached=0;
+    rc=er_rebuild_bitmap(&s.host,&g,repaired);if(rc!=IFS_FS_OK)goto fault;
+    {
+        IfsFatfsIo io=native(&s.host,g.sector);
+        if(ifs_exfat_engine_mount(&io)){rc=IFS_FS_IO_ERROR;goto fault;}
+        s.engine_attached=1;
+    }
+    {
+        uint64_t errors=0u;rc=ifs_exfat_engine_check(&s.host,&errors);
+        if(rc!=IFS_FS_OK || errors){if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;goto fault;}
+    }
+    rc=ej_volume_dirty(&s.host,&g,0);if(rc!=IFS_FS_OK)goto fault;
+    if(!*repaired)*repaired=1u;
+    s.recovered=0u;return IFS_FS_OK;
+fault:
+    s.fault=1;return rc;
 }
 static int er_guard_plan(void *v,const char *path,uint32_t policy,void **out)
 {
