@@ -441,7 +441,7 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     if (!h || !ifs_fs_host_v2_valid(h))return IFS_FS_INVALID;
     if ((h->capabilities & IFS_FS_HOST_READ_ONLY) ||
         !(h->capabilities & IFS_FS_HOST_EXCLUSIVE) ||
-        !(h->capabilities & IFS_FS_HOST_DURABLE))
+        !(h->capabilities & IFS_FS_HOST_DURABLE) || !h->flush)
         return IFS_FS_ACCESS;
     if (s.mounted) return IFS_FS_BUSY;
     if (flags) return IFS_FS_UNSUPPORTED;
@@ -451,9 +451,7 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,
         return IFS_FS_INVALID;
     IfsFatfsIo io=native(h,h->logical_sector_bytes);
     if(ifs_exfat_engine_format(&io,0u))return IFS_FS_IO_ERROR;
-    EjGeom g;int rc=ej_geometry(h,h->logical_sector_bytes,&g);
-    if(rc!=IFS_FS_OK)return rc;
-    return ej_clear(h,&g);
+    return h->flush(h->context)?IFS_FS_IO_ERROR:IFS_FS_OK;
 }
 static int guarded_format(const IfsFsHostRuntimeV2 *h,uint32_t variant,
                   const char *label,uint32_t flags)
