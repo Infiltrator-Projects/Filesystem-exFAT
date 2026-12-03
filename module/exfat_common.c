@@ -187,6 +187,24 @@ static int geometry(const IfsFsHostRuntimeV2 *h,uint32_t *sector,uint32_t *clust
     return exfat_layout(b,h,*sector);
 }
 #include "exfat_journal.h"
+#if !defined(IFS_EXFAT_FIRMWARE_BUILD)
+static int mutation_begin(EjGeom *g)
+{
+    uint32_t sector=0u,cluster=0u;
+    int rc=geometry(&s.host,&sector,&cluster);if(rc!=IFS_FS_OK)return rc;
+    rc=ej_native_geometry(&s.host,sector,g);if(rc!=IFS_FS_OK)return rc;
+    return ej_volume_dirty(&s.host,g,1);
+}
+static int mutation_end(const EjGeom *g,int rc)
+{
+    if(native_read_failure!=IFS_FS_OK)rc=native_read_failure;
+    if(rc==IFS_FS_IO_ERROR){s.fault=1;return rc;}
+    if(s.host.flush && s.host.flush(s.host.context)){s.fault=1;return IFS_FS_IO_ERROR;}
+    int clean=ej_volume_dirty(&s.host,g,0);
+    if(clean!=IFS_FS_OK){s.fault=1;return clean;}
+    return rc;
+}
+#endif
 static IfsFatfsIo native(const IfsFsHostRuntimeV2 *h,uint32_t sector){
     IfsFatfsIo io={0};io.user=(void *)h;io.partition_bytes=h->volume_bytes;
     io.sector_bytes=sector;io.read_at=raw_read;io.write_at=raw_write;
@@ -367,8 +385,9 @@ static int write_file(void *v,const char *name,uint64_t at,const void *data,uint
     if(!s.writable)return IFS_FS_ACCESS;
     if(er_has_plan())return IFS_FS_BUSY;
     int r=path(name,p);if(r)return r;
-    return ifs_exfat_engine_write64(p,at,data,n)?
-        IFS_FS_IO_ERROR:IFS_FS_OK;
+    EjGeom g;r=mutation_begin(&g);if(r!=IFS_FS_OK)return r;
+    native_read_failure=IFS_FS_OK;r=ifs_exfat_engine_write64(p,at,data,n);
+    return mutation_end(&g,r);
 }
 static int guarded_write_file(void *v,const char *name,uint64_t at,const void *data,uint32_t n)
 {
@@ -382,10 +401,12 @@ static int create(void *v,const char *name,uint32_t type){
     if(er_has_plan())return IFS_FS_BUSY;
     int r=path(name,p);if(r)return r;
     if(!p[3])return IFS_FS_INVALID;
+    EjGeom g;r=mutation_begin(&g);if(r!=IFS_FS_OK)return r;
+    native_read_failure=IFS_FS_OK;
     if(type==IFS_FS_ENTRY_FILE)r=ifs_exfat_engine_create(p);
     else if(type==IFS_FS_ENTRY_DIRECTORY)r=ifs_exfat_engine_mkdir(p);
-    else return IFS_FS_UNSUPPORTED;
-    return r?IFS_FS_IO_ERROR:IFS_FS_OK;
+    else r=IFS_FS_UNSUPPORTED;
+    return mutation_end(&g,r);
 }
 static int guarded_create(void *v,const char *name,uint32_t type)
 {
@@ -399,7 +420,9 @@ static int remove_path(void *v,const char *name){
     if(er_has_plan())return IFS_FS_BUSY;
     int r=path(name,p);if(r)return r;
     if(!p[3])return IFS_FS_INVALID;
-    return ifs_exfat_engine_remove(p)?IFS_FS_IO_ERROR:IFS_FS_OK;
+    EjGeom g;r=mutation_begin(&g);if(r!=IFS_FS_OK)return r;
+    native_read_failure=IFS_FS_OK;r=ifs_exfat_engine_remove(p);
+    return mutation_end(&g,r);
 }
 static int guarded_remove_path(void *v,const char *name)
 {
@@ -414,7 +437,9 @@ static int rename_path(void *v,const char *a,const char *b){
     int r=path(a,x);if(r)return r;
     r=path(b,y);if(r)return r;
     if(!x[3]||!y[3])return IFS_FS_INVALID;
-    return ifs_exfat_engine_rename(x,y)?IFS_FS_IO_ERROR:IFS_FS_OK;
+    EjGeom g;r=mutation_begin(&g);if(r!=IFS_FS_OK)return r;
+    native_read_failure=IFS_FS_OK;r=ifs_exfat_engine_rename(x,y);
+    return mutation_end(&g,r);
 }
 static int guarded_rename_path(void *v,const char *a,const char *b)
 {
@@ -427,8 +452,9 @@ static int truncate_path(void *v,const char *name,uint64_t size){
     if(!s.writable)return IFS_FS_ACCESS;
     if(er_has_plan())return IFS_FS_BUSY;
     int r=path(name,p);if(r)return r;
-    return ifs_exfat_engine_truncate64(p,size)?
-        IFS_FS_IO_ERROR:IFS_FS_OK;
+    EjGeom g;r=mutation_begin(&g);if(r!=IFS_FS_OK)return r;
+    native_read_failure=IFS_FS_OK;r=ifs_exfat_engine_truncate64(p,size);
+    return mutation_end(&g,r);
 }
 static int guarded_truncate_path(void *v,const char *name,uint64_t size)
 {
@@ -445,12 +471,18 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,
         return IFS_FS_ACCESS;
     if (s.mounted) return IFS_FS_BUSY;
     if (flags) return IFS_FS_UNSUPPORTED;
-    if (variant != 64u || (label && *label))
+    if (variant != 64u)
         return IFS_FS_UNSUPPORTED;
     if (h->logical_sector_bytes < 512u || h->logical_sector_bytes > 4096u)
         return IFS_FS_INVALID;
     IfsFatfsIo io=native(h,h->logical_sector_bytes);
     if(ifs_exfat_engine_format(&io,0u))return IFS_FS_IO_ERROR;
+    if(label && *label){
+        if(ifs_exfat_engine_mount(&io))return IFS_FS_IO_ERROR;
+        int rc=ifs_exfat_engine_set_label(label);
+        if(ifs_exfat_engine_unmount() || rc!=IFS_FS_OK)
+            return rc!=IFS_FS_OK?rc:IFS_FS_IO_ERROR;
+    }
     return h->flush(h->context)?IFS_FS_IO_ERROR:IFS_FS_OK;
 }
 static int guarded_format(const IfsFsHostRuntimeV2 *h,uint32_t variant,
@@ -513,9 +545,11 @@ static int v2_set_label(void *v,const char *label)
     if(!v2_enter_operation())return IFS_FS_BUSY;
     if(!live(v)||!label)return v2_leave_operation(IFS_FS_INVALID);
     if(!s.writable)return v2_leave_operation(IFS_FS_ACCESS);
-    native_read_failure=IFS_FS_OK;
-    int rc=ifs_exfat_engine_set_label(label);
-    if(rc!=IFS_FS_OK && native_read_failure!=IFS_FS_OK)rc=native_read_failure;
+    EjGeom g;int rc=mutation_begin(&g);
+    if(rc==IFS_FS_OK){
+        native_read_failure=IFS_FS_OK;rc=ifs_exfat_engine_set_label(label);
+        rc=mutation_end(&g,rc);
+    }
     return v2_leave_operation(rc);
 }
 #endif
@@ -671,11 +705,16 @@ static int allocation_map(void *v,uint64_t first,IfsFsAllocationRangeV2 *ranges,
     if(!live(v)||!ranges||!capacity||first>h->volume_bytes)
         return v2_leave_operation(IFS_FS_INVALID);
     uint32_t sector=0u,cluster=0u,base_sector=0u,bytes=0u;
-    EjGeom g;uint8_t header[4096];uint8_t *bitmap=NULL;
+    EjGeom g;uint8_t *bitmap=NULL;
     int rc=geometry(h,&sector,&cluster);if(rc!=IFS_FS_OK)goto done;
     rc=ej_native_geometry(h,sector,&g);if(rc!=IFS_FS_OK)goto done;
-    rc=ej_select(h,&g,header);if(rc!=IFS_FS_OK)goto done;
-    if(exfat_le32(header+12)){rc=IFS_FS_CORRUPT;goto done;}
+    if(s.journal_present){
+        uint8_t header[4096];rc=ej_select(h,&g,header);if(rc!=IFS_FS_OK)goto done;
+        if(exfat_le32(header+12)){rc=IFS_FS_CORRUPT;goto done;}
+    } else {
+        int dirty=0;rc=ej_is_dirty(h,&g,&dirty);if(rc!=IFS_FS_OK)goto done;
+        if(dirty){rc=IFS_FS_CORRUPT;goto done;}
+    }
     uint64_t errors=0u;
     rc=ifs_exfat_engine_check(h,&errors);
     if(rc!=IFS_FS_OK || errors){if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;goto done;}

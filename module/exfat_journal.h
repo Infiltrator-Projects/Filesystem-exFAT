@@ -99,6 +99,12 @@ static int ej_writable(const IfsFsHostRuntimeV2 *h,const EjGeom *g)
         (h->capabilities&IFS_FS_HOST_DURABLE) && h->write_at && h->flush &&
         h->logical_sector_bytes==g->sector && h->physical_sector_bytes==g->sector;
 }
+static int ej_mutable(const IfsFsHostRuntimeV2 *h)
+{
+    return !(h->capabilities&IFS_FS_HOST_READ_ONLY) &&
+        (h->capabilities&IFS_FS_HOST_EXCLUSIVE) &&
+        (h->capabilities&IFS_FS_HOST_DURABLE) && h->write_at && h->flush;
+}
 static int ej_write(const IfsFsHostRuntimeV2 *h,const EjGeom *g,uint64_t sector,const void *data)
 {
     if(sector>=g->total)return IFS_FS_CORRUPT;
@@ -112,7 +118,7 @@ static int ej_flush(const IfsFsHostRuntimeV2 *h)
 static int ej_volume_dirty(const IfsFsHostRuntimeV2 *h,const EjGeom *g,int dirty)
 {
     uint8_t boot[4096],check[4096];
-    if(!ej_writable(h,g))return IFS_FS_ACCESS;
+    if(!ej_mutable(h))return IFS_FS_ACCESS;
     const uint32_t first=dirty?0u:12u,second=dirty?12u:0u;
     for(uint32_t pass=0u;pass<2u;++pass){
         uint32_t sector=pass?second:first;
