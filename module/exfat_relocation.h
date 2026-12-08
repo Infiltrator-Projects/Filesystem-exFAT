@@ -297,7 +297,8 @@ static int er_plan(void *v,const char *path,uint32_t policy,void **out)
     uint32_t sector=0u,cluster=0u;
     int rc=geometry(h,&sector,&cluster);if(rc!=IFS_FS_OK)return rc;
     EjGeom g;rc=ej_native_geometry(h,sector,&g);if(rc!=IFS_FS_OK)return rc;
-    if(g.unit>ER_UNIT_MAX || sector!=h->logical_sector_bytes || sector!=h->physical_sector_bytes)
+    if(g.unit>ER_UNIT_MAX || sector!=h->logical_sector_bytes ||
+       (s.journal_present && sector!=h->physical_sector_bytes))
         return IFS_FS_UNSUPPORTED;
     if(s.journal_present){
         uint8_t header[4096];rc=ej_select(h,&g,header);if(rc!=IFS_FS_OK)return rc;
@@ -347,7 +348,8 @@ static int er_unchanged(const ErPlan *p)
     }
     return IFS_FS_OK;
 }
-static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint8_t *after,uint64_t *moved)
+static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint32_t io_clusters,
+                   uint8_t *after,uint64_t *moved)
 {
     const IfsFsHostRuntimeV2 *h=&s.host;const EjGeom *g=&p->g;
     ErDirectory *d=&p->directories[f->directory];
@@ -356,24 +358,38 @@ static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint8_t *after,uint64_t *mo
         if(f->chain[j]!=f->target+j){unchanged=0;break;}
     if(unchanged)return IFS_FS_OK;
     uint64_t hash=ER_HASH_INITIAL;
-    for(uint32_t j=0u;j<f->count;++j){
+    /* Gather fragmented sources into large sequential destination writes.
+     * The original stream remains allocated until its replacement is durable. */
+    for(uint32_t j=0u;j<f->count;){
         if(er_cancel(h))return IFS_FS_BUSY;
-        uint32_t dst=f->target+j,src=f->chain[j];
-        if(er_bit(p->bitmap,dst) || !er_bit(p->bitmap,src))return IFS_FS_CORRUPT;
-        int rc=ifs_fs_host_read_bytes_v2(h,ej_cluster_sector(g,src)*g->sector,data,g->unit);
+        uint32_t n=f->count-j;if(n>io_clusters)n=io_clusters;
+        for(uint32_t k=0u;k<n;){
+            uint32_t src=f->chain[j+k],run=1u;
+            while(k+run<n && f->chain[j+k+run]==src+run)++run;
+            for(uint32_t x=0u;x<run;++x)
+                if(er_bit(p->bitmap,f->target+j+k+x) || !er_bit(p->bitmap,src+x))
+                    return IFS_FS_CORRUPT;
+            int rc=ifs_fs_host_read_bytes_v2(h,ej_cluster_sector(g,src)*g->sector,
+                                             data+(size_t)k*g->unit,run*g->unit);
+            if(rc!=IFS_FS_OK)return rc;
+            k+=run;
+        }
+        hash=er_hash(hash,data,n*g->unit);
+        int rc=ifs_fs_host_write_bytes_v2(h,ej_cluster_sector(g,f->target+j)*g->sector,
+                                          data,n*g->unit);
         if(rc!=IFS_FS_OK)return rc;
-        hash=er_hash(hash,data,g->unit);
-        rc=ifs_fs_host_write_bytes_v2(h,ej_cluster_sector(g,dst)*g->sector,data,g->unit);
-        if(rc!=IFS_FS_OK)return rc;
+        j+=n;
     }
     if(hash!=f->hash)return IFS_FS_CORRUPT;
     int rc=ej_flush(h);if(rc!=IFS_FS_OK)return rc;
     hash=ER_HASH_INITIAL;
-    for(uint32_t j=0u;j<f->count;++j){
+    for(uint32_t j=0u;j<f->count;){
         if(er_cancel(h))return IFS_FS_BUSY;
-        rc=ifs_fs_host_read_bytes_v2(h,ej_cluster_sector(g,f->target+j)*g->sector,data,g->unit);
+        uint32_t n=f->count-j;if(n>io_clusters)n=io_clusters;
+        rc=ifs_fs_host_read_bytes_v2(h,ej_cluster_sector(g,f->target+j)*g->sector,
+                                     data,n*g->unit);
         if(rc!=IFS_FS_OK)return rc;
-        hash=er_hash(hash,data,g->unit);
+        hash=er_hash(hash,data,n*g->unit);j+=n;
     }
     if(hash!=f->hash)return IFS_FS_IO_ERROR;
     memcpy(after,p->bitmap,p->bitmap_size);
@@ -382,33 +398,33 @@ static int er_move(ErPlan *p,ErFile *f,uint8_t *data,uint8_t *after,uint64_t *mo
     entry[33]|=2u;ej_put32(entry+52,f->target);
     uint16_t sum=er_checksum(entry,f->entries*32u);
     entry[2]=(uint8_t)sum;entry[3]=(uint8_t)(sum>>8);
-    EjPatch patches[EJ_MAX_PATCH];uint32_t n=0u;
-    for(uint32_t j=0u;j<p->bitmap_size/g->sector;++j){
-        size_t at=(size_t)j*g->sector;
-        if(!memcmp(p->bitmap+at,after+at,g->sector))continue;
-        if(n==EJ_MAX_PATCH)return IFS_FS_UNSUPPORTED;
-        patches[n++]=(EjPatch){p->bitmap_base+j,after+at};
-    }
-    uint32_t bitmap_n=n;
-    for(uint64_t j=f->offset/g->sector;j<=(f->offset+f->entries*32u-1u)/g->sector;++j){
-        if(n==EJ_MAX_PATCH)return IFS_FS_UNSUPPORTED;
-        patches[n++]=(EjPatch){d->sectors[j],d->data+j*g->sector};
-    }
     if(s.journal_present){
+        /* Legacy volumes retain their existing bounded redo format. */
+        EjPatch patches[EJ_MAX_PATCH];uint32_t n=0u;
         for(uint32_t j=0u;j<f->count;++j)er_set(after,f->chain[j],0);
+        for(uint32_t j=0u;j<p->bitmap_size/g->sector;++j){
+            size_t at=(size_t)j*g->sector;
+            if(!memcmp(p->bitmap+at,after+at,g->sector))continue;
+            if(n==EJ_MAX_PATCH)return IFS_FS_UNSUPPORTED;
+            patches[n++]=(EjPatch){p->bitmap_base+j,after+at};
+        }
+        for(uint64_t j=f->offset/g->sector;j<=(f->offset+f->entries*32u-1u)/g->sector;++j){
+            if(n==EJ_MAX_PATCH)return IFS_FS_UNSUPPORTED;
+            patches[n++]=(EjPatch){d->sectors[j],d->data+j*g->sector};
+        }
         rc=ej_commit(h,g,patches,n);if(rc!=IFS_FS_OK)return rc;
     } else {
-        /* Native exFAT ordering: first make the replacement allocation
-         * reachable, then publish its entry set, and only then retire the
-         * old allocation.  A power loss can leak clusters but cannot leave
-         * a live stream pointing at free storage; the dirty flag retains
-         * the recovery obligation. */
-        for(uint32_t j=0u;j<bitmap_n;++j){
-            rc=ej_write(h,g,patches[j].sector,patches[j].data);if(rc!=IFS_FS_OK)return rc;
+        /* Native bitmap updates are not constrained by legacy redo slots.
+         * Reserve replacement, publish the stream entry, retire the source. */
+        for(uint32_t j=0u;j<p->bitmap_size/g->sector;++j){
+            size_t at=(size_t)j*g->sector;
+            if(!memcmp(p->bitmap+at,after+at,g->sector))continue;
+            rc=ej_write(h,g,p->bitmap_base+j,after+at);if(rc!=IFS_FS_OK)return rc;
         }
         rc=ej_flush(h);if(rc!=IFS_FS_OK)return rc;
-        for(uint32_t j=bitmap_n;j<n;++j){
-            rc=ej_write(h,g,patches[j].sector,patches[j].data);if(rc!=IFS_FS_OK)return rc;
+        for(uint64_t j=f->offset/g->sector;j<=(f->offset+f->entries*32u-1u)/g->sector;++j){
+            rc=ej_write(h,g,d->sectors[j],d->data+j*g->sector);
+            if(rc!=IFS_FS_OK)return rc;
         }
         rc=ej_flush(h);if(rc!=IFS_FS_OK)return rc;
         for(uint32_t j=0u;j<f->count;++j)er_set(after,f->chain[j],0);
@@ -427,10 +443,20 @@ static int er_execute(void *v,void *plan,uint64_t *moved)
     if(!moved)return IFS_FS_INVALID;
     *moved=0u;ErPlan *p=er_lookup(v,plan);if(!p)return IFS_FS_INVALID;
     const IfsFsHostRuntimeV2 *h=&s.host;const EjGeom *g=&p->g;
-    if(!ej_writable(h,g))return IFS_FS_ACCESS;
+    /* The standard native path uses logical-sector host I/O; only the
+     * legacy redo headers require independent physical sectors. */
+    if(!ej_mutable(h) || h->logical_sector_bytes!=g->sector ||
+       (s.journal_present && !ej_writable(h,g)))return IFS_FS_ACCESS;
     if(p->executed)return IFS_FS_BUSY;
     int rc=er_unchanged(p);if(rc!=IFS_FS_OK)return rc;
-    uint8_t *data=h->allocate(h->context,g->unit),*after=h->allocate(h->context,p->bitmap_size);
+    uint32_t io_clusters=1u;
+    for(uint32_t i=0u;i<p->file_count;++i)
+        if(p->files[i].count>io_clusters)io_clusters=p->files[i].count;
+    const uint32_t budget=64u*1024u*1024u/g->unit;
+    if(io_clusters>budget)io_clusters=budget;
+    uint8_t *data=NULL,*after=h->allocate(h->context,p->bitmap_size);
+    while(io_clusters && !(data=h->allocate(h->context,(size_t)io_clusters*g->unit)))
+        io_clusters=io_clusters==1u?0u:(io_clusters+1u)/2u;
     if(!data || !after){rc=IFS_FS_NO_MEMORY;goto done;}
     /* Raw on-disk transactions must never race a stale native cache. */
     if(ifs_exfat_engine_unmount()){rc=IFS_FS_IO_ERROR;goto done;}
@@ -438,7 +464,7 @@ static int er_execute(void *v,void *plan,uint64_t *moved)
     if(!s.journal_present){rc=ej_volume_dirty(h,g,1);if(rc!=IFS_FS_OK)goto fault;}
     for(uint32_t i=0u;i<p->file_count;++i){
         if(!p->files[i].count)continue;
-        rc=er_move(p,&p->files[i],data,after,moved);
+        rc=er_move(p,&p->files[i],data,io_clusters,after,moved);
         if(rc!=IFS_FS_OK)goto fault;
     }
     {

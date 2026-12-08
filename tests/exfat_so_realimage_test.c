@@ -429,6 +429,7 @@ int main(int argc,char **argv) {
 
     /* The real writer must physically relocate fragmented streams on
      * separately created disposable native images for both policies. */
+    host.physical_sector_bytes=4096u; /* 512e Hyper-V host: exercise native relocation and recovery. */
     for(uint32_t policy=0u;policy<=10u;policy+=10u){
         if(vol->format(&host,64u,NULL,0u)!=IFS_FS_OK)return fail("native relocation format");
         mounted=NULL;info.structure_bytes=sizeof(info);
