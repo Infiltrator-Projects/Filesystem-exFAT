@@ -27,7 +27,7 @@ static struct {
     uintptr_t generation, handle;
     int mounted, writable;
     uint32_t cluster_bytes;
-    int journal_present,engine_attached,fault;
+    int journal_present,engine_attached,fault,session_dirty;
     uint64_t recovered;
 } s;
 static int host_ok(const IfsFsHostRuntimeV2 *h) {
@@ -56,12 +56,16 @@ static int raw_write(void *p,uint64_t at,const void *b,uint32_t n){
        !(h->capabilities&IFS_FS_HOST_EXCLUSIVE)||
        !(h->capabilities&IFS_FS_HOST_DURABLE)||
        !h->write_at||!h->flush)return -1;
-    return ifs_fs_host_write_bytes_v2(h,at,b,n)==IFS_FS_OK?0:-1;
+    int rc=ifs_fs_host_write_bytes_v2(h,at,b,n);
+    if(rc!=IFS_FS_OK && s.mounted)s.fault=1;
+    return rc==IFS_FS_OK?0:-1;
 }
 static int raw_flush(void *p){
     const IfsFsHostRuntimeV2 *h=p;
     if((h->capabilities&IFS_FS_HOST_READ_ONLY)||!(h->capabilities&IFS_FS_HOST_EXCLUSIVE))return 0;
-    return h->flush?h->flush(h->context):-1;
+    int rc=h->flush?h->flush(h->context):-1;
+    if(rc && s.mounted)s.fault=1;
+    return rc;
 }
 /* The FatFs timestamp hook supplies the exFAT civil-time fields. Common V2 provides Unix
  * epoch nanoseconds; encode UTC consistently in every runtime profile.
@@ -188,20 +192,43 @@ static int geometry(const IfsFsHostRuntimeV2 *h,uint32_t *sector,uint32_t *clust
 }
 #include "exfat_journal.h"
 #if !defined(IFS_EXFAT_FIRMWARE_BUILD)
+/* A normal mounted writer owns one dirty interval, not one per
+ * write. FatFs commits its file and namespace updates before returning.
+ * Keep the standard recovery marker asserted until explicit sync or
+ * clean unmount; never clear an inherited dirty marker by inference. */
+static EjGeom mutation_geometry;
 static int mutation_begin(EjGeom *g)
 {
+    if(s.session_dirty){*g=mutation_geometry;return IFS_FS_OK;}
     uint32_t sector=0u,cluster=0u;
     int rc=geometry(&s.host,&sector,&cluster);if(rc!=IFS_FS_OK)return rc;
     rc=ej_native_geometry(&s.host,sector,g);if(rc!=IFS_FS_OK)return rc;
-    return ej_volume_dirty(&s.host,g,1);
+    int dirty=0;rc=ej_is_dirty(&s.host,g,&dirty);if(rc!=IFS_FS_OK)return rc;
+    if(dirty)return IFS_FS_CORRUPT;
+    rc=ej_volume_dirty(&s.host,g,1);
+    if(rc!=IFS_FS_OK){s.fault=1;return rc;}
+    mutation_geometry=*g;s.session_dirty=1;return IFS_FS_OK;
 }
 static int mutation_end(const EjGeom *g,int rc)
 {
+    (void)g;
     if(native_read_failure!=IFS_FS_OK)rc=native_read_failure;
-    if(rc==IFS_FS_IO_ERROR){s.fault=1;return rc;}
-    if(s.host.flush && s.host.flush(s.host.context)){s.fault=1;return IFS_FS_IO_ERROR;}
-    int clean=ej_volume_dirty(&s.host,g,0);
-    if(clean!=IFS_FS_OK){s.fault=1;return clean;}
+    if(s.fault || rc==IFS_FS_IO_ERROR){s.fault=1;return IFS_FS_IO_ERROR;}
+    /* File close and native namespace updates already synchronise their
+     * data and metadata. The outer layer must not repeat that barrier. */
+    return rc;
+}
+static int mutation_checkpoint(void)
+{
+    if(!s.session_dirty)return IFS_FS_OK;
+    if(s.fault)return IFS_FS_IO_ERROR;
+    uint64_t errors=0u;
+    int rc=ifs_exfat_engine_check(&s.host,&errors);
+    if(rc!=IFS_FS_OK || errors)return rc!=IFS_FS_OK?rc:IFS_FS_CORRUPT;
+    rc=ej_flush(&s.host);
+    if(rc==IFS_FS_OK)rc=ej_volume_dirty(&s.host,&mutation_geometry,0);
+    if(rc==IFS_FS_OK)s.session_dirty=0;
+    else s.fault=1;
     return rc;
 }
 #endif
@@ -267,7 +294,7 @@ static int mount(const IfsFsHostRuntimeV2 *h,void **v,IfsFsVolumeInfoV2 *info){
     s.writable=!(h->capabilities&IFS_FS_HOST_READ_ONLY) &&
         (h->capabilities&IFS_FS_HOST_EXCLUSIVE) && (h->capabilities&IFS_FS_HOST_DURABLE) && h->write_at && h->flush;
 #endif
-    s.engine_attached=1;s.fault=0;
+    s.engine_attached=1;s.fault=0;s.session_dirty=0;
     s.mounted=1;s.cluster_bytes=cluster;s.handle=++s.generation;
     info->variant=64u;info->max_name_bytes=765u;info->block_bytes=cluster;
     info->total_bytes=total;info->free_bytes=free_bytes;*v=(void *)s.handle;
@@ -282,13 +309,15 @@ static int guarded_mount(const IfsFsHostRuntimeV2 *h,void **v,IfsFsVolumeInfoV2 
 
 static int unmount(void *v){
     if(!s.mounted || !v || (uintptr_t)v!=s.handle)return IFS_FS_INVALID;
-    if(s.engine_attached && ifs_exfat_engine_unmount())return IFS_FS_IO_ERROR;
+    int status=IFS_FS_OK;
 #if !defined(IFS_EXFAT_FIRMWARE_BUILD)
     er_discard();
+    if(s.engine_attached && s.session_dirty && !s.fault)status=mutation_checkpoint();
 #endif
+    if(s.engine_attached && ifs_exfat_engine_unmount())return IFS_FS_IO_ERROR;
     s.engine_attached=0;s.fault=0;
     s.mounted=0;s.writable=0;s.handle=0;s.cluster_bytes=0u;
-    s.journal_present=0;s.recovered=0u;return IFS_FS_OK;
+    s.journal_present=0;s.recovered=0u;s.session_dirty=0;return status;
 }
 static int guarded_unmount(void *v)
 {
@@ -518,6 +547,7 @@ static int guarded_v2_query(void *v, IfsFsVolumeInfoV2 *info)
 #if !defined(IFS_EXFAT_FIRMWARE_BUILD)
 static int v2_sync(void *v) {
     if(!live(v))return IFS_FS_INVALID;
+    if(s.session_dirty)return mutation_checkpoint();
     if(!s.host.flush)return IFS_FS_OK;
     return s.host.flush(s.host.context) ? IFS_FS_IO_ERROR : IFS_FS_OK;
 }
@@ -545,6 +575,7 @@ static int v2_set_label(void *v,const char *label)
     if(!v2_enter_operation())return IFS_FS_BUSY;
     if(!live(v)||!label)return v2_leave_operation(IFS_FS_INVALID);
     if(!s.writable)return v2_leave_operation(IFS_FS_ACCESS);
+    if(er_has_plan())return v2_leave_operation(IFS_FS_BUSY);
     EjGeom g;int rc=mutation_begin(&g);
     if(rc==IFS_FS_OK){
         native_read_failure=IFS_FS_OK;rc=ifs_exfat_engine_set_label(label);
@@ -713,7 +744,7 @@ static int allocation_map(void *v,uint64_t first,IfsFsAllocationRangeV2 *ranges,
         if(exfat_le32(header+12)){rc=IFS_FS_CORRUPT;goto done;}
     } else {
         int dirty=0;rc=ej_is_dirty(h,&g,&dirty);if(rc!=IFS_FS_OK)goto done;
-        if(dirty){rc=IFS_FS_CORRUPT;goto done;}
+        if(dirty && !s.session_dirty){rc=IFS_FS_CORRUPT;goto done;}
     }
     uint64_t errors=0u;
     rc=ifs_exfat_engine_check(h,&errors);

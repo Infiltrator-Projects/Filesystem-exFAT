@@ -206,6 +206,12 @@ int main(int argc,char **argv) {
        core->read(mounted,"/TESTDIR/INPUT.BIN",0u,back,sizeof(back))!=IFS_FS_OK ||
        memcmp(back,data,sizeof(data)))
         return fail("V2 create, write or multicluster read");
+    /* An ordinary write in the same dirty interval must not rewrite
+     * both boot sectors or add outer durability barriers. */
+    unsigned session_flushes=d.flushes;
+    if(core->write(mounted,"/TESTDIR/INPUT.BIN",0u,data,sizeof(data))!=IFS_FS_OK ||
+       d.flushes-session_flushes>2u)
+        return fail("ordinary exFAT write repeats dirty-state barriers");
     char name[768]={0};
     IfsFsEntryV2 entry={0};
     entry.structure_bytes=sizeof(entry);

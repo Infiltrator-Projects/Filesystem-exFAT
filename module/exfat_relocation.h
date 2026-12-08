@@ -305,7 +305,7 @@ static int er_plan(void *v,const char *path,uint32_t policy,void **out)
         if(exfat_le32(header+12))return IFS_FS_CORRUPT;
     } else {
         int dirty=0;rc=ej_is_dirty(h,&g,&dirty);if(rc!=IFS_FS_OK)return rc;
-        if(dirty)return IFS_FS_CORRUPT;
+        if(dirty && !s.session_dirty)return IFS_FS_CORRUPT;
     }
     uint64_t errors=0u;rc=ifs_exfat_engine_check(h,&errors);
     if(rc!=IFS_FS_OK || errors)return rc!=IFS_FS_OK?rc:IFS_FS_CORRUPT;
@@ -461,7 +461,7 @@ static int er_execute(void *v,void *plan,uint64_t *moved)
     /* Raw on-disk transactions must never race a stale native cache. */
     if(ifs_exfat_engine_unmount()){rc=IFS_FS_IO_ERROR;goto done;}
     s.engine_attached=0;p->executed=-1;
-    if(!s.journal_present){rc=ej_volume_dirty(h,g,1);if(rc!=IFS_FS_OK)goto fault;}
+    if(!s.journal_present && !s.session_dirty){rc=ej_volume_dirty(h,g,1);if(rc!=IFS_FS_OK)goto fault;}
     for(uint32_t i=0u;i<p->file_count;++i){
         if(!p->files[i].count)continue;
         rc=er_move(p,&p->files[i],data,io_clusters,after,moved);
@@ -476,6 +476,7 @@ static int er_execute(void *v,void *plan,uint64_t *moved)
         uint64_t errors=0u;rc=ifs_exfat_engine_check(h,&errors);
         if(rc!=IFS_FS_OK || errors){if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;goto fault;}
         rc=ej_volume_dirty(h,g,0);if(rc!=IFS_FS_OK)goto fault;
+        s.session_dirty=0;
     }
     p->executed=1;rc=IFS_FS_OK;goto done;
 fault:
@@ -680,6 +681,7 @@ static int er_recover(void *v,uint32_t flags,uint64_t *repaired)
     if(!live(v) || flags)return IFS_FS_INVALID;
     if(!s.writable)return IFS_FS_ACCESS;
     if(er_active)return IFS_FS_BUSY;
+    if(s.session_dirty)return mutation_checkpoint();
     uint32_t sector=0u,cluster=0u;int rc=geometry(&s.host,&sector,&cluster);
     if(rc!=IFS_FS_OK)return rc;
     EjGeom g;rc=ej_native_geometry(&s.host,sector,&g);if(rc!=IFS_FS_OK)return rc;
