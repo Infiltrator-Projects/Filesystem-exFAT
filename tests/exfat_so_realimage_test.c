@@ -276,7 +276,9 @@ int main(int argc,char **argv) {
            boot[108]<9u || boot[108]>12u ||
            core->unmount(mounted)!=IFS_FS_OK)
             return fail("backup boot fixture geometry");
-        memcpy(before,boot,sizeof before);
+        /* Capture the clean primary after unmount has committed the session. */
+        if(pread(d.fd,before,sizeof before,0)!=(ssize_t)sizeof before ||
+           (before[106]&2u))return fail("clean primary after session unmount");
         const uint64_t sector=UINT64_C(1)<<boot[108];
         const off_t at=(off_t)(12u*sector+120u);
         if(pread(d.fd,&original,1u,at)!=1)return fail("read backup boot");
