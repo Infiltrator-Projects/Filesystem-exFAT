@@ -1,9 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" FILESYSTEM_VERSION LIMIT_COUNT 1)
-project(FilesystemExFATLinux VERSION ${FILESYSTEM_VERSION} LANGUAGES C)
+project(FilesystemExFATLinux VERSION ${FILESYSTEM_VERSION} LANGUAGES C CXX)
 include(CTest)
 include(FetchContent)
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -94,14 +93,16 @@ if(BUILD_TESTING)
 endif()
 # Generate the manual from the same editable source used by the DEB and RUN.
 set(EXFAT_GENERATED_MANUAL "${CMAKE_CURRENT_BINARY_DIR}/Filesystem-exFAT.pdf")
+add_executable(exfat-manual-compiler EXCLUDE_FROM_ALL standalone/manual.cpp)
+set_target_properties(exfat-manual-compiler PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_custom_command(
  OUTPUT "${EXFAT_GENERATED_MANUAL}"
- COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/standalone/generate_manual.py"
-         "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" "${EXFAT_GENERATED_MANUAL}"
+ COMMAND $<TARGET_FILE:exfat-manual-compiler>
+         "${CMAKE_CURRENT_SOURCE_DIR}/docs/exFAT.pdfstreams"
+         "${EXFAT_GENERATED_MANUAL}" "${PROJECT_VERSION}"
  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
          "${CMAKE_CURRENT_SOURCE_DIR}/docs/exFAT.pdfstreams"
-         "${CMAKE_CURRENT_SOURCE_DIR}/standalone/manual.py"
-         "${CMAKE_CURRENT_SOURCE_DIR}/standalone/generate_manual.py"
+         exfat-manual-compiler
  COMMENT "Generate current independent exFAT filesystem manual"
  VERBATIM)
 add_custom_target(exfat-manual ALL DEPENDS "${EXFAT_GENERATED_MANUAL}")

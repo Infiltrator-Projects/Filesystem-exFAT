@@ -5,7 +5,7 @@ COMMON_HEADER := src/infiltratr-common/include/infiltratr/filesystem_module_v2.h
 
 .PHONY: all test clean
 all: $(COMMON_HEADER)
-	cmake -S . -B "$(OUT)/unified" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+	cmake -S . -B "$(OUT)/unified" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 	cmake --build "$(OUT)/unified" --target exfat-unified --parallel 2
 	mkdir -p "$(OUT)"
 	cp "$(OUT)/unified/exFAT.so" "$(OUT)/exFAT.so"
@@ -15,6 +15,7 @@ $(OUT)/exfat-realimage-test: tests/exfat_so_realimage_test.c $(COMMON_HEADER)
 	$(CC) $(CFLAGS) -Isrc/infiltratr-common/include $< -ldl -o "$@"
 
 test: all $(OUT)/exfat-realimage-test
+	cmake -S . -B "$(OUT)/unified" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 	cmake --build "$(OUT)/unified" --target exfat-unified-contract --parallel 2
 	ctest --test-dir "$(OUT)/unified" --output-on-failure
 	nm -D --defined-only "$(OUT)/exFAT.so" | grep -F 'infiltrator_filesystem_api_v2'

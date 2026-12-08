@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install independent image tools and build dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils cmake git libssl-dev libsqlite3-dev exfatprogs dosfstools dpkg-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils cmake git jq pkg-config libssl-dev libsqlite3-dev exfatprogs dosfstools dpkg-dev
       - name: Build, exercise and checksum-check the hosted Common V2 engine
         run: |
           set -euo pipefail
@@ -62,7 +62,7 @@ jobs:
       - name: Create portable DEB and source-first RUN without a kernel module
         run: |
           set -euo pipefail
-          python3 standalone/release.py release
+          bash standalone/release.sh release
           version=$(tr -d '\r\n' < VERSION)
           deb="dist/infiltrator-filesystem-exfat_${version}_amd64.deb"
           run="dist/filesystem-exfat-${version}-native-installer.run"
@@ -101,6 +101,8 @@ jobs:
           test -s "$deb"
           test "$(dpkg-deb -f "$deb" X-Infiltrator-Source-Revision)" = "$GITHUB_SHA"
           test "$(dpkg-deb -f "$deb" X-Infiltrator-Native-Profile)" = aggressive
+          test "$(dpkg-deb -f "$deb" X-Infiltrator-PGO)" = disabled
+          test "$(dpkg-deb -f "$deb" X-Infiltrator-LTO)" = enabled
           mkdir -p "$native/extracted"
           dpkg-deb -x "$deb" "$native/extracted"
           test "$(find "$native/extracted" -type f | wc -l)" -eq 2
