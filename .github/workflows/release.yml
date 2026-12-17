@@ -13,16 +13,16 @@ jobs:
     runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 45
     steps:
-      - name: Prepare isolated Ubuntu build environment
+      - name: Verify native temporary directory
         shell: bash
-        run: |
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y ca-certificates sudo git curl jq gh unzip zip xz-utils build-essential
+        run: test -d /Temporary && test ! -L /Temporary && test -w /Temporary
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install independent image tools and build dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils cmake git jq pkg-config libssl-dev libsqlite3-dev exfatprogs dosfstools dpkg-dev
+        run: |
+          for p in build-essential binutils cmake git jq pkg-config libssl-dev libsqlite3-dev exfatprogs dosfstools dpkg-dev; do
+            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
+          done
       - name: Build, exercise and checksum-check the hosted Common V2 engine
         run: |
           set -euo pipefail
@@ -130,11 +130,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-    container:
-      image: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
   publish-v2:
     needs: qualify
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

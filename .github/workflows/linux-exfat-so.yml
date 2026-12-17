@@ -9,15 +9,12 @@ jobs:
   linux-exfat:
     runs-on: [self-hosted, Linux, X64, linux-native]
     steps:
-      - name: Prepare isolated Ubuntu build environment
-        shell: bash
-        run: |
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y ca-certificates sudo git curl jq gh unzip zip xz-utils build-essential
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake libssl-dev libsqlite3-dev
+      - run: |
+          for p in cmake libssl-dev libsqlite3-dev; do
+            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
+          done
       - run: cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       - run: cmake --build build/native --parallel 2
       - run: ctest --test-dir build/native --output-on-failure
@@ -37,9 +34,4 @@ jobs:
           test -f build/native/exFAT.so
           nm -D --defined-only build/native/exFAT.so | grep -F infiltrator_filesystem_api_v2
           ! nm -D --defined-only build/native/exFAT.so | grep -E 'infiltrator_filesystem_.*_v1|infiltrator_filesystem_module_v[345]'
-    container:
-      image: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
     if: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}
