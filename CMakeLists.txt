@@ -58,12 +58,20 @@ set_target_properties(exfat-unified PROPERTIES NO_SONAME TRUE)
 target_include_directories(exfat-unified PRIVATE "${infiltratr_common_SOURCE_DIR}/include")
 target_compile_options(exfat-unified PRIVATE -ffunction-sections -fdata-sections -fvisibility=hidden
   -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
-target_link_options(exfat-unified PRIVATE
-  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
-  -nostdlib -Wl,-Bsymbolic,-z,defs,-z,noexecstack,-z,relro,-z,now,-z,nopack-relative-relocs,-z,max-page-size=4096 -Wl,--gc-sections)
-add_custom_command(TARGET exfat-unified POST_BUILD
-  COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-single-driver.sh" "$<TARGET_FILE:exfat-unified>"
-  VERBATIM)
+# GCC training and sanitizer runs use compiler instrumentation. Never install
+# those temporary objects. The final profile-use build must pass the ELF audit.
+if("${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE} ${CMAKE_SHARED_LINKER_FLAGS}" MATCHES "-f(profile-generate|sanitize)")
+  set(IFS_TEST_INSTRUMENTED TRUE)
+  target_link_options(exfat-unified PRIVATE -Wl,-Bsymbolic)
+  install(CODE [[message(FATAL_ERROR "Instrumented test output cannot be installed")]])
+else()
+  target_link_options(exfat-unified PRIVATE
+    -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+    -nostdlib -Wl,-Bsymbolic,-z,defs,-z,noexecstack,-z,relro,-z,now,-z,nopack-relative-relocs,-z,max-page-size=4096 -Wl,--gc-sections)
+  add_custom_command(TARGET exfat-unified POST_BUILD
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-single-driver.sh" "$<TARGET_FILE:exfat-unified>"
+    VERBATIM)
+endif()
 set_target_properties(exfat-unified PROPERTIES PREFIX "" OUTPUT_NAME "exFAT" SUFFIX ".so")
 if(BUILD_TESTING)
  add_executable(exfat-unified-contract tests/test_unified_module.c)
