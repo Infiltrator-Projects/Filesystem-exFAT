@@ -19,14 +19,14 @@ jobs:
           set -euo pipefail
           sudo install -d -m 1777 /Temporary
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils cmake git jq pkg-config libssl-dev libsqlite3-dev exfatprogs dosfstools dpkg-dev
+          sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev exfatprogs dosfstools dpkg-dev
       - name: Verify native temporary directory
         shell: bash
         run: test -d /Temporary && test ! -L /Temporary && test -w /Temporary
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Install independent image tools and build dependencies
         run: |
-          for p in build-essential binutils cmake git jq pkg-config libssl-dev libsqlite3-dev exfatprogs dosfstools dpkg-dev; do
+          for p in build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev exfatprogs dosfstools dpkg-dev; do
             status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
             [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
           done
@@ -185,7 +185,7 @@ jobs:
           nm -D --defined-only "$so" | grep -F infiltrator_filesystem_api_v2
           ! nm -a "$so" | grep -E 'ifs_bind_services|ifs_unbind_services|ifs_exfat_worker_main|infiltrator_filesystem_.*_v1'
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then
-            if [[ "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" != "$GITHUB_SHA" ]]; then
+            if [[ "$(gh release view "$tag" --json targetCommitish --template '{{.targetCommitish}}')" != "$GITHUB_SHA" ]]; then
               echo "Existing $tag release is immutable; no publication without new VERSION"
               exit 0
             fi

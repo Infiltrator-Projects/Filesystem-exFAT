@@ -21,7 +21,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/infiltratr-common/CMakeLists.txt" AND
 endif()
 FetchContent_Declare(infiltratr_common
  GIT_REPOSITORY https://github.com/Infiltrator-Projects/Libraries.git
- GIT_TAG 3c771c83a3b41bf57e8ca6527e7ec84465800381)
+ GIT_TAG e6af95cbee46f84bbd8a4d84dbc6b1afcf64382c)
 FetchContent_MakeAvailable(infiltratr_common)
 # Common supplies link-time code, not independent exFAT package payloads.
 # Installing the Common directory would leak unrelated headers, archives,
