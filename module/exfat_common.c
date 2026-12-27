@@ -842,7 +842,7 @@ static const IfsFsGroupHeaderV2 *query_v2(
 #endif
     return NULL;
 }
-__attribute__((used,section(".ifsmeta")))
+__attribute__((used,retain,section(".ifsmeta")))
 static const char common_v2_identity[]="IFS-MODULE:exfat:common2";
 static const IfsFsModuleApiV2 descriptor_v2={
     .abi_version=IFS_FS_COMMON_ABI_V2,
