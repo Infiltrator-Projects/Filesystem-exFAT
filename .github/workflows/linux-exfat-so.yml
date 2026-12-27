@@ -10,6 +10,8 @@ jobs:
     runs-on: [self-hosted, Linux, X64, linux-native]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - run: |
           for p in cmake libssl-dev libsqlite3-dev; do
             status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)

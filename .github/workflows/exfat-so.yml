@@ -12,6 +12,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          submodules: true
       - name: Independently supplied image tools
         run: |
           for p in build-essential binutils cmake git libssl-dev libsqlite3-dev exfatprogs dosfstools; do
