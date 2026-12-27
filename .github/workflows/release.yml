@@ -34,8 +34,8 @@ jobs:
         run: |
           set -euo pipefail
           make test
-          test -s build/unified/firmware/exFAT.so
-          ! readelf -d build/unified/firmware/exFAT.so | grep '(NEEDED)'
+          test -s build/unified/exFAT.so
+          ! readelf -d build/unified/exFAT.so | grep '(NEEDED)'
       - name: Build the source archive with upstream Common
         run: bash tests/common-source.sh
       - name: Exercise the embedded V2 firmware on valid and corrupt exFAT media
@@ -55,13 +55,13 @@ jobs:
           build/exfat-realimage-test build/exFAT.so "$work/exfat.img" "$work/fat32.img"
           sha256sum "$work/exfat.img" > "$work/before.sha256"
           bash tests/read-firmware-media.sh build/exfat-firmware-test build/exFAT.so "$work/exfat.img"
-          bash tests/read-firmware-media.sh build/exfat-firmware-test build/unified/firmware/exFAT.so "$work/exfat.img"
+          bash tests/read-firmware-media.sh build/exfat-firmware-test build/unified/exFAT.so "$work/exfat.img"
           # Corrupt a disposable COPY of the boot checksum sector, not source.
           cp "$work/exfat.img" "$work/corrupt.img"
           dd if=/dev/zero of="$work/corrupt.img" bs=4096 seek=11 count=1 \
              conv=notrunc status=none
           bash tests/read-firmware-media.sh build/exfat-firmware-test build/exFAT.so "$work/corrupt.img" --reject-corrupt
-          bash tests/read-firmware-media.sh build/exfat-firmware-test build/unified/firmware/exFAT.so \
+          bash tests/read-firmware-media.sh build/exfat-firmware-test build/unified/exFAT.so \
             "$work/corrupt.img" --reject-corrupt
           bash standalone/prepare-common.sh
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
@@ -70,7 +70,7 @@ jobs:
           build/exfat-mutate-geometry "$work/bad-layout.img"
           # A recalculated correct checksum may NOT hide invalid FAT geometry.
           bash tests/read-firmware-media.sh build/exfat-firmware-test build/exFAT.so "$work/bad-layout.img" --reject-corrupt
-          bash tests/read-firmware-media.sh build/exfat-firmware-test build/unified/firmware/exFAT.so \
+          bash tests/read-firmware-media.sh build/exfat-firmware-test build/unified/exFAT.so \
             "$work/bad-layout.img" --reject-corrupt
           (cd "$work" && sha256sum -c before.sha256)
       - name: Create portable DEB and source-first RUN without a kernel module
@@ -89,7 +89,7 @@ jobs:
           # Portable and source-first builds intentionally use different
           # optimizations, so equality of their entire ELF bytes is NOT an ABI test.
           # Validate the exact binary that actually goes into the DEB.
-          readelf -S "$packaged" | grep -F '.infiltrator_boot'
+          bash tests/check-single-driver.sh "$packaged"
           bash tests/read-firmware-media.sh build/exfat-firmware-test "$packaged" "$work/exfat.img"
           ! nm -D --defined-only "$packaged" | grep -E 'infiltrator_filesystem_.*_v1|infiltrator_filesystem_module_v[345]'
           # Full symbol table and dynamic dependencies must contain no V1
@@ -181,7 +181,7 @@ jobs:
           dpkg-deb -x "$deb" "$RUNNER_TEMP/root"
           test "$(find "$RUNNER_TEMP/root" -type f | wc -l)" -eq 2
           so="$RUNNER_TEMP/root/System/Filesystems/exFAT.so"
-          readelf -SW "$so" | grep -F '.infiltrator_boot'
+          bash tests/check-single-driver.sh "$so"
           nm -D --defined-only "$so" | grep -F infiltrator_filesystem_api_v2
           ! nm -a "$so" | grep -E 'ifs_bind_services|ifs_unbind_services|ifs_exfat_worker_main|infiltrator_filesystem_.*_v1'
           if gh release view "$tag" --json tagName >/dev/null 2>&1; then

@@ -32,26 +32,6 @@ set(FATFS "${CMAKE_CURRENT_SOURCE_DIR}/native/portable/fatfs")
 set(EXAPI "${CMAKE_CURRENT_SOURCE_DIR}/native/filesystems/exfat/module")
 # Build a freestanding, no-import executable of the SAME exFAT engine,
 # then embed that exact ELF in the hosted package carrier.
-if(NOT CMAKE_OBJCOPY)
-  find_program(CMAKE_OBJCOPY NAMES objcopy llvm-objcopy REQUIRED)
-endif()
-set(EXFAT_FIRMWARE_DIR "${CMAKE_CURRENT_BINARY_DIR}/firmware")
-set(EXFAT_FIRMWARE_ELF "${EXFAT_FIRMWARE_DIR}/exFAT.so")
-add_custom_command(OUTPUT "${EXFAT_FIRMWARE_ELF}"
-  COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/module/firmware"
-    -B "${EXFAT_FIRMWARE_DIR}" -DCMAKE_BUILD_TYPE=Release
-    "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
-    "-DCOMMON_INCLUDE_DIR=${infiltratr_common_SOURCE_DIR}/include"
-  COMMAND "${CMAKE_COMMAND}" --build "${EXFAT_FIRMWARE_DIR}" --parallel 2
-  DEPENDS module/firmware/CMakeLists.txt module/exfat_common.c
-    native/filesystems/exfat/module/exfat_module.c
-    native/portable/fatfs/fatfs_module.c
-    native/portable/fatfs/fatfs_libc.c
-    native/portable/fatfs/ff.c native/portable/fatfs/ffunicode.c
-    native/portable/fatfs/ffconf.h
-    "${infiltratr_common_SOURCE_DIR}/include/infiltratr/filesystem_module_v2.h"
-  VERBATIM)
-add_custom_target(exfat-firmware-elf DEPENDS "${EXFAT_FIRMWARE_ELF}")
 # Common V2 is the ONLY shipped filesystem runtime.
 # Retain source-owned historical defrag workers under native/defrag for
 # separate migration and regression; their V1 host service tables and POSIX
@@ -71,16 +51,20 @@ target_link_options(exfat-unified PRIVATE -Wl,-z,defs
   "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/module/v2-only.map")
 set_property(TARGET exfat-unified APPEND PROPERTY LINK_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/module/v2-only.map")
-target_link_libraries(exfat-unified PRIVATE InfiltratrCommon::Common)
-set_target_properties(exfat-unified PROPERTIES PREFIX "" OUTPUT_NAME "exFAT" SUFFIX ".so")
-add_dependencies(exfat-unified exfat-firmware-elf)
-set_property(TARGET exfat-unified APPEND PROPERTY LINK_DEPENDS "${EXFAT_FIRMWARE_ELF}")
+# One standalone Common V2 ELF. Boot supplies a read-only host at run time.
+target_sources(exfat-unified PRIVATE module/standalone.c)
+set_source_files_properties(module/standalone.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
+set_target_properties(exfat-unified PROPERTIES NO_SONAME TRUE)
+target_include_directories(exfat-unified PRIVATE "${infiltratr_common_SOURCE_DIR}/include")
+target_compile_options(exfat-unified PRIVATE -ffunction-sections -fdata-sections -fvisibility=hidden
+  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+target_link_options(exfat-unified PRIVATE
+  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+  -nostdlib -Wl,-Bsymbolic,-z,defs,-z,noexecstack,-z,relro,-z,now,-z,nopack-relative-relocs,-z,max-page-size=4096 -Wl,--gc-sections)
 add_custom_command(TARGET exfat-unified POST_BUILD
-  COMMAND "${CMAKE_OBJCOPY}" --add-section
-    ".infiltrator_boot=${EXFAT_FIRMWARE_ELF}"
-    --set-section-flags .infiltrator_boot=readonly
-    "$<TARGET_FILE:exfat-unified>"
+  COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-single-driver.sh" "$<TARGET_FILE:exfat-unified>"
   VERBATIM)
+set_target_properties(exfat-unified PROPERTIES PREFIX "" OUTPUT_NAME "exFAT" SUFFIX ".so")
 if(BUILD_TESTING)
  add_executable(exfat-unified-contract tests/test_unified_module.c)
  target_include_directories(exfat-unified-contract PRIVATE

@@ -53,16 +53,6 @@ static void host_free(void *ctx,void *ptr)
     (void)ctx;
     free(ptr);
 }
-static int forbidden_write(void *ctx,uint64_t pos,const void *src,uint32_t bytes)
-{
-    (void)ctx;(void)pos;(void)src;(void)bytes;
-    return -1;
-}
-static int forbidden_flush(void *ctx)
-{
-    (void)ctx;
-    return -1;
-}
 int main(int argc,char **argv)
 {
     ENSURE(argc==3 || (argc==4 && strcmp(argv[3],"--reject-corrupt")==0));
@@ -81,11 +71,11 @@ int main(int argc,char **argv)
     struct stat st;
     const uint64_t required=IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|
        IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ;
-    ENSURE(core->header.capabilities==required &&
+    ENSURE(core && (core->header.capabilities & required)==required &&
            core->probe && core->mount && core->unmount &&
            core->stat && core->directory_entry && core->read &&
-           !core->write && !core->create && !core->remove &&
-           !core->rename && !core->truncate);
+           core->write && core->create && core->remove &&
+           core->rename && core->truncate);
     Disk disk = {.file = fopen(argv[2], "rb"), .sector = 4096u};
     ENSURE(disk.file!=NULL);
     ENSURE(fstat(fileno(disk.file),&st)==0 && S_ISREG(st.st_mode) &&
@@ -103,17 +93,6 @@ int main(int argc,char **argv)
     host.allocate=host_alloc;
     host.release=host_free;
     ENSURE(ifs_fs_host_v2_valid(&host));
-    /* A writable host must be refused before the firmware reads media. */
-    IfsFsHostRuntimeV2 writable=host;
-    writable.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;
-    writable.write_at=forbidden_write;
-    writable.flush=forbidden_flush;
-    ENSURE(ifs_fs_host_v2_valid(&writable));
-    IfsFsVolumeInfoV2 denied_info={.structure_bytes=sizeof(denied_info)};
-    void *denied=(void *)(uintptr_t)1u;
-    unsigned before=disk.reads;
-    ENSURE(core->mount(&writable,&denied,&denied_info)==IFS_FS_ACCESS &&
-           denied==NULL && disk.reads==before);
     uint32_t variant=0;
     const int probed=core->probe(&host,&variant);
     if(argc==4) {
@@ -134,10 +113,12 @@ int main(int argc,char **argv)
     void *volume=NULL;
     ENSURE(core->mount(&host,&volume,&volume_info)==IFS_FS_OK &&
            volume!=NULL && volume_info.variant==64);
+    /* Capability discovery is independent of this read-only lease. */
+    ENSURE(core->create(volume,"/READONLY.TMP",IFS_FS_ENTRY_FILE)==IFS_FS_ACCESS);
     const IfsFsVolumeOpsV2 *label_ops=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
     char mounted_label[64];
     uint32_t mounted_label_bytes=UINT32_MAX;
-    ENSURE(label_ops && label_ops->label && !label_ops->set_label);
+    ENSURE(label_ops && label_ops->label && label_ops->set_label);
     ENSURE(label_ops->label(volume,mounted_label,sizeof(mounted_label),&mounted_label_bytes)==IFS_FS_OK &&
            mounted_label_bytes==strlen(mounted_label));
     char name[768]={0};

@@ -851,7 +851,7 @@ static const IfsFsModuleApiV2 descriptor_v2={
     #if defined(IFS_EXFAT_FIRMWARE_BUILD)
     .runtime_profiles=IFS_FS_PROFILE_FREESTANDING|IFS_FS_PROFILE_FIRMWARE,
 #else
-    .runtime_profiles=IFS_FS_PROFILE_HOSTED,
+    .runtime_profiles=(IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE),
 #endif
     .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|
                 IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)

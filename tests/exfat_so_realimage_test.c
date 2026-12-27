@@ -124,7 +124,7 @@ int main(int argc,char **argv) {
             IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
             IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
             IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)) ||
-       (api->runtime_profiles & (IFS_FS_PROFILE_KERNEL|IFS_FS_PROFILE_FIRMWARE)))
+       api->runtime_profiles != (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE))
         return fail("strict V2 descriptor not qualified");
     const IfsFsCoreOpsV2 *core =
         (const IfsFsCoreOpsV2 *)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
