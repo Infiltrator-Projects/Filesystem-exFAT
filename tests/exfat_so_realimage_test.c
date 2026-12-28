@@ -387,6 +387,29 @@ int main(int argc,char **argv) {
         return fail("V2 read failed to preserve an injected device I/O error");
     if(core->read(mounted,"/TESTDIR/ABSENT.BIN",0u,back,1u)!=IFS_FS_NOT_FOUND)
         return fail("V2 stale device fault contaminated a subsequent missing file");
+    /* Grow past the end of a cluster with a live neighbouring file. */
+    if(core->create(mounted,"/GUARD.BIN",IFS_FS_ENTRY_FILE)!=IFS_FS_OK ||
+       core->write(mounted,"/GUARD.BIN",0u,data,sizeof(data))!=IFS_FS_OK ||
+       core->truncate(mounted,"/TESTDIR/OUTPUT.BIN",1048577u)!=IFS_FS_OK ||
+       vol->sync(mounted)!=IFS_FS_OK || core->unmount(mounted)!=IFS_FS_OK)
+        return fail("multi-cluster growth and flush");
+    mounted=NULL;info.structure_bytes=sizeof(info);
+    if(core->mount(&host,&mounted,&info)!=IFS_FS_OK ||
+       core->read(mounted,"/GUARD.BIN",0u,back,sizeof(back))!=IFS_FS_OK ||
+       memcmp(back,data,sizeof(data)) ||
+       core->read(mounted,"/TESTDIR/OUTPUT.BIN",0u,back,sizeof(back))!=IFS_FS_OK ||
+       memcmp(back,data,sizeof(data)))
+        return fail("preserve both files during extension");
+    for(unsigned at=sizeof(data);at<1048577u;){
+        unsigned n=1048577u-at;
+        if(n>sizeof(back))n=sizeof(back);
+        if(core->read(mounted,"/TESTDIR/OUTPUT.BIN",at,back,n)!=IFS_FS_OK)
+            return fail("read extended allocation");
+        for(unsigned j=0;j<n;++j)if(back[j])return fail("extension must read as zero");
+        at+=n;
+    }
+    if(core->remove(mounted,"/GUARD.BIN")!=IFS_FS_OK)
+        return fail("remove growth test neighbour");
     if(core->truncate(mounted,"/TESTDIR/OUTPUT.BIN",4096u)!=IFS_FS_OK ||
        vol->sync(mounted)!=IFS_FS_OK ||
        core->unmount(mounted)!=IFS_FS_OK || !d.writes || !d.flushes)

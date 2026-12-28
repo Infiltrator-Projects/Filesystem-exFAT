@@ -85,14 +85,20 @@ static int exfat_write64(const char *path,uint64_t offset,const void *data,uint3
 }
 static int exfat_truncate64(const char *path,uint64_t size)
 {
-    FIL file;int good;
-    if(!selected||!path||f_open(&file,path,FA_WRITE|FA_OPEN_EXISTING)!=FR_OK)
-        return -1;
-    good=f_lseek(&file,(FSIZE_t)size)==FR_OK &&
-         f_tell(&file)==(FSIZE_t)size &&
-         f_truncate(&file)==FR_OK && f_sync(&file)==FR_OK;
-    if(f_close(&file)!=FR_OK)good=0;
-    return good?0:-1;
+    FIL file;
+    if(!selected||!path)return IFS_FS_INVALID;
+    FRESULT result=f_open(&file,path,FA_WRITE|FA_OPEN_EXISTING);
+    if(result!=FR_OK)return exfat_common_failure(result);
+    result=f_lseek(&file,(FSIZE_t)size);
+    int status=result!=FR_OK?exfat_common_failure(result):
+        f_tell(&file)!=(FSIZE_t)size?IFS_FS_NO_SPACE:IFS_FS_OK;
+    if(!status){
+        result=f_truncate(&file);
+        if(result==FR_OK)result=f_sync(&file);
+        if(result!=FR_OK)status=exfat_common_failure(result);
+    }
+    result=f_close(&file);
+    return result==FR_OK?status:exfat_common_failure(result);
 }
 static int exfat_stat64(const char *path,IfsExfatEntry64 *out)
 {

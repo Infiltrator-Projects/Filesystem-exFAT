@@ -4771,6 +4771,17 @@ FRESULT f_lseek (
 		}
 #if !FF_FS_READONLY
 		if (fp->fptr > oldsize) {	/* File size extended (implies FA_WRITE, as ofs is clipped to objsize otherwise) */
+#if FF_FS_EXFAT
+			if (fs->fs_type == FS_EXFAT) {
+				/* fill_zero walks the chain from its beginning. Resolve deferred
+				 * FAT links and expose the allocated length to get_fat for a
+				 * NoFatChain stream. No directory size is published here. */
+				res = fill_first_frag(&fp->obj);
+				if (res == FR_OK) res = fill_last_frag(&fp->obj, fp->clust, 0xFFFFFFFF);
+				if (res != FR_OK) ABORT(fs, res);
+				fp->obj.objsize = fp->fptr;
+			}
+#endif
 			if (fill_zero(fp, oldsize, fp->fptr) != FR_OK) ABORT(fs, FR_DISK_ERR);	/* Zero the newly exposed range so f_read cannot disclose residual on-disk data [CVE-2026-6686] */
 			fp->obj.objsize = fp->fptr;	/* Set file change flag if the file size is extended */
 			fp->flag |= FA_MODIFIED;
