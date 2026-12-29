@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Canonical Common V2 over the source-owned exFAT FatFs engine.
  */
+#include <infiltratr/filesystem_partition_provider_v2.h>
 #include "exfat_api.h"
 #include <infiltratr/filesystem_module_v2.h>
 #include <string.h>
@@ -844,9 +845,10 @@ static const IfsFsGroupHeaderV2 *query_v2(
 }
 __attribute__((used,retain,section(".ifsmeta")))
 static const char common_v2_identity[]="IFS-MODULE:exfat:common2";
-static const IfsFsModuleApiV2 descriptor_v2={
+static const IfsPartitionModuleV2 descriptor_v2 = {
+    {
     .abi_version=IFS_FS_COMMON_ABI_V2,
-    .structure_bytes=sizeof(IfsFsModuleApiV2),
+    .structure_bytes=sizeof(IfsPartitionModuleV2),
     .format_id="exfat",
     #if defined(IFS_EXFAT_FIRMWARE_BUILD)
     .runtime_profiles=IFS_FS_PROFILE_FREESTANDING|IFS_FS_PROFILE_FIRMWARE,
@@ -861,8 +863,10 @@ static const IfsFsModuleApiV2 descriptor_v2={
 #endif
                 ,
     .query_group=query_v2
+},
+    IFS_PARTITION_PROVIDER_V2
 };
 __attribute__((visibility("default")))
 const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void){
-    return &descriptor_v2;
+    return &descriptor_v2.base;
 }
