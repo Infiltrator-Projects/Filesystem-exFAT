@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Canonical Common V2 over the source-owned exFAT FatFs engine.
  */
-#include <infiltratr/filesystem_partition_provider_v2.h>
+#include "filesystem_partition_provider_v2.h"
 #include "exfat_api.h"
 #include <infiltratr/filesystem_module_v2.h>
 #include <string.h>
