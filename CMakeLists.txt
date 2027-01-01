@@ -83,19 +83,14 @@ if(BUILD_TESTING)
    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_v2_exports.sh"
      "$<TARGET_FILE:exfat-unified>")
 endif()
-# Generate the manual from the same editable source used by the DEB and RUN.
+# Stage the same reviewed handbook in CMake and source-first packages.
 set(EXFAT_GENERATED_MANUAL "${CMAKE_CURRENT_BINARY_DIR}/Filesystem-exFAT.pdf")
-add_executable(exfat-manual-compiler EXCLUDE_FROM_ALL standalone/manual.cpp)
-set_target_properties(exfat-manual-compiler PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_custom_command(
  OUTPUT "${EXFAT_GENERATED_MANUAL}"
- COMMAND $<TARGET_FILE:exfat-manual-compiler>
-         "${CMAKE_CURRENT_SOURCE_DIR}/docs/exFAT.pdfstreams"
-         "${EXFAT_GENERATED_MANUAL}" "${PROJECT_VERSION}"
- DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
-         "${CMAKE_CURRENT_SOURCE_DIR}/docs/exFAT.pdfstreams"
-         exfat-manual-compiler
- COMMENT "Generate current independent exFAT filesystem manual"
+ COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+         "${CMAKE_CURRENT_SOURCE_DIR}/docs/exFAT.pdf" "${EXFAT_GENERATED_MANUAL}"
+ DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/exFAT.pdf"
+ COMMENT "Stage the offline engineering handbook"
  VERBATIM)
 add_custom_target(exfat-manual ALL DEPENDS "${EXFAT_GENERATED_MANUAL}")
 install(TARGETS exfat-unified LIBRARY DESTINATION /System/Filesystems)

@@ -1,5 +1,26 @@
 # Filesystem-exFAT
 
+## Offline engineering handbook
+
+The [exFAT handbook](docs/exFAT.pdf) explores **Allocation without a mandatory chain**. Its 38 pages include a worked image, annotated source, field tables, I/O traces, recovery exercises and a linked index.
+
+The lab pins the provider source at [c6cca23f7765](https://github.com/Infiltrator-Projects/Filesystem-exFAT/tree/c6cca23f7765fdbd6d5ed040ea4ec6fd454876d6). It exercises the stated geometry. The project’s qualification limits still apply.
+
+Save the original PDF and extract the attached `workshop.zip`. With the Linux development tools listed in the lab, run these commands from the checkout root using a fresh study directory.
+
+```sh
+mkdir study
+pdfdetach -save 1 -o study/workshop.zip docs/exFAT.pdf
+cd study
+unzip -q workshop.zip
+sh run.sh
+python3 construct.py empty
+python3 construct.py example
+cmp example.img specimen.img
+```
+
+The Python constructors use the recorded sector placements for this example. The separate compiled exercise calculates the layout through the formatter. Both work on new regular files without network access. See `START.txt` and `ORIGIN` in the attachment for prerequisites and source revisions.
+
 ## Mandatory original operating-system compatibility
 
 **Modern implementation; original filesystem behaviour; complete native compatibility.** This is a binding engineering requirement for this provider, not a claim that qualification is already complete.
@@ -42,7 +63,7 @@ The target installation is `/System/Filesystems/exFAT.so` and `/System/Resources
 - [Provider implementation](module/exfat_common.c)
 - [Native design or source provenance](native/filesystems/exfat/DESIGN.md)
 - [Migration and source history](docs/RELEASE_SCOPE.md)
-- [Original-format reference source](docs/exFAT.pdfstreams) and [PDF](docs/exFAT.pdf)
+- [Earlier compact edition drawing source](docs/exFAT.pdfstreams) and [PDF](docs/exFAT.pdf)
 - [Project philosophy](docs/PHILOSOPHY.md)
 - [Common ABI](https://github.com/Infiltrator-Projects/Libraries)
 
