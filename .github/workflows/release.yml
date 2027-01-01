@@ -84,7 +84,7 @@ jobs:
           mkdir -p build/package-root
           dpkg-deb -x "$deb" build/package-root
           test "$(find build/package-root -type f | wc -l)" -eq 2
-          packaged=build/package-root/System/Filesystems/exFAT.so
+          packaged=build/package-root/System/Libraries/Filesystems/exFAT.so
           work="$RUNNER_TEMP/exfat-boot-fixture"
           # Portable and source-first builds intentionally use different
           # optimizations, so equality of their entire ELF bytes is NOT an ABI test.
@@ -120,7 +120,7 @@ jobs:
           mkdir -p "$native/extracted"
           dpkg-deb -x "$deb" "$native/extracted"
           test "$(find "$native/extracted" -type f | wc -l)" -eq 2
-          module="$native/extracted/System/Filesystems/exFAT.so"
+          module="$native/extracted/System/Libraries/Filesystems/exFAT.so"
           test -s "$module"
           bash tests/read-firmware-media.sh build/exfat-firmware-test "$module" "$RUNNER_TEMP/exfat-boot-fixture/exfat.img"
           ! nm -D --defined-only "$module" | grep -E 'infiltrator_filesystem_.*_v1|infiltrator_filesystem_module_v[345]'
@@ -180,7 +180,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/root"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/root"
           test "$(find "$RUNNER_TEMP/root" -type f | wc -l)" -eq 2
-          so="$RUNNER_TEMP/root/System/Filesystems/exFAT.so"
+          so="$RUNNER_TEMP/root/System/Libraries/Filesystems/exFAT.so"
           bash tests/check-single-driver.sh "$so"
           nm -D --defined-only "$so" | grep -F infiltrator_filesystem_api_v2
           ! nm -a "$so" | grep -E 'ifs_bind_services|ifs_unbind_services|ifs_exfat_worker_main|infiltrator_filesystem_.*_v1'

@@ -93,6 +93,6 @@ add_custom_command(
  COMMENT "Stage the offline engineering handbook"
  VERBATIM)
 add_custom_target(exfat-manual ALL DEPENDS "${EXFAT_GENERATED_MANUAL}")
-install(TARGETS exfat-unified LIBRARY DESTINATION /System/Filesystems)
+install(TARGETS exfat-unified LIBRARY DESTINATION /System/Libraries/Filesystems)
 install(FILES "${EXFAT_GENERATED_MANUAL}"
-        DESTINATION /System/Resources/Documentation)
+        DESTINATION /System/Resources/Manuals/Filesystems RENAME "exFAT.pdf")

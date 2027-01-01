@@ -28,10 +28,10 @@ jobs:
           trap 'rm -rf "$stage"' EXIT
           DESTDIR="$stage" cmake --install build/native
           test "$(find "$stage" -type f | wc -l)" -eq 2
-          test -s "$stage/System/Filesystems/exFAT.so"
-          test -s "$stage/System/Resources/Documentation/Filesystem-exFAT.pdf"
-          test "$(head -c 5 "$stage/System/Resources/Documentation/Filesystem-exFAT.pdf")" = '%PDF-'
-          cmp build/native/Filesystem-exFAT.pdf "$stage/System/Resources/Documentation/Filesystem-exFAT.pdf"
+          test -s "$stage/System/Libraries/Filesystems/exFAT.so"
+          test -s "$stage/System/Resources/Manuals/Filesystems/exFAT.pdf"
+          test "$(head -c 5 "$stage/System/Resources/Manuals/Filesystems/exFAT.pdf")" = '%PDF-'
+          cmp build/native/Filesystem-exFAT.pdf "$stage/System/Resources/Manuals/Filesystems/exFAT.pdf"
       - run: |
           test -f build/native/exFAT.so
           nm -D --defined-only build/native/exFAT.so | grep -F infiltrator_filesystem_api_v2
