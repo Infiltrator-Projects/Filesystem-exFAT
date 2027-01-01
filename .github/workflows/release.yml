@@ -78,7 +78,7 @@ jobs:
           set -euo pipefail
           bash standalone/release.sh release
           version=$(tr -d '\r\n' < VERSION)
-          deb="dist/infiltrator-filesystem-exfat_${version}_amd64.deb"
+          deb="dist/filesystem-exfat_${version}_amd64.deb"
           run="dist/filesystem-exfat-${version}-native-installer.run"
           test -s "$deb" && test -s "$run"
           mkdir -p build/package-root
@@ -111,7 +111,7 @@ jobs:
           bash "$run_file" \
             --profile aggressive --system-package-mode --build-only \
             --output "$native"
-          deb="$native/infiltrator-filesystem-exfat_$version+native1_amd64.deb"
+          deb="$native/filesystem-exfat_$version+native1_amd64.deb"
           test -s "$deb"
           test "$(dpkg-deb -f "$deb" X-Infiltrator-Source-Revision)" = "$GITHUB_SHA"
           test "$(dpkg-deb -f "$deb" X-Infiltrator-Native-Profile)" = aggressive
@@ -174,7 +174,7 @@ jobs:
           test "$(find dist -maxdepth 1 -name SHA256SUMS.txt | wc -l)" -eq 1
           ! find dist -name '*.ko' | grep .
           (cd dist && sha256sum -c SHA256SUMS.txt)
-          deb="dist/infiltrator-filesystem-exfat_${version}_amd64.deb"
+          deb="dist/filesystem-exfat_${version}_amd64.deb"
           run="dist/filesystem-exfat-${version}-native-installer.run"
           test -s "$deb" && test -s "$run"
           mkdir -p "$RUNNER_TEMP/root"
