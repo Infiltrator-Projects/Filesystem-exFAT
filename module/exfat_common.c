@@ -791,21 +791,34 @@ static const IfsFsVolumeOpsV2 group_volume={
 #endif
 };
 /* Native CORE and VOLUME callbacks use the same mounted exFAT FatFs state. */
-static const IfsFsCoreOpsV2 group_core={
-    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsCoreOpsV2),
-             IFS_FS_GROUP_CORE,0u,
+#include "filesystem_identity_v2.h"
+
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    uint8_t b[8];
+    int rc = ifs_id_read(h, 3u, b, sizeof b);
+    if (rc) return rc;
+    return ifs_id_bytes(b, "EXFAT   ", 8) ? IFS_FS_OK : IFS_FS_NOT_FOUND;
+}
+
+static const IfsFsIdentityCoreV2 group_core={
+    {
+        .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsIdentityCoreV2),
+                 IFS_FS_GROUP_CORE,0u,
 #if defined(IFS_EXFAT_FIRMWARE_BUILD)
-             IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|
-             IFS_FS_CORE_LIST|IFS_FS_CORE_READ},
-    .probe=guarded_probe, .mount=guarded_mount, .unmount=guarded_unmount,
-    .stat=guarded_stat_path, .directory_entry=guarded_nth, .read=guarded_read_file
+                 IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|
+                 IFS_FS_CORE_LIST|IFS_FS_CORE_READ},
+        .probe=guarded_probe, .mount=guarded_mount, .unmount=guarded_unmount,
+        .stat=guarded_stat_path, .directory_entry=guarded_nth, .read=guarded_read_file
 #else
-             IFS_FS_CORE_ALL},
-    .probe=guarded_probe, .mount=guarded_mount, .unmount=guarded_unmount,
-    .stat=guarded_stat_path, .directory_entry=guarded_nth,
-    .read=guarded_read_file, .write=guarded_write_file, .create=guarded_create,
-    .remove=guarded_remove_path, .rename=guarded_rename_path, .truncate=guarded_truncate_path
+                 IFS_FS_CORE_ALL},
+        .probe=guarded_probe, .mount=guarded_mount, .unmount=guarded_unmount,
+        .stat=guarded_stat_path, .directory_entry=guarded_nth,
+        .read=guarded_read_file, .write=guarded_write_file, .create=guarded_create,
+        .remove=guarded_remove_path, .rename=guarded_rename_path, .truncate=guarded_truncate_path
 #endif
+    },
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
 };
 #if !defined(IFS_EXFAT_FIRMWARE_BUILD)
 /* The hosted formatter owns the default media geometry and check policy. */
@@ -834,7 +847,7 @@ static const IfsFsFormatProfileOpsV2 format_profile_ops={
 static const IfsFsGroupHeaderV2 *query_v2(
     uint32_t id,uint32_t min,uint32_t max){
     if (min>IFS_FS_GROUP_ABI_V2 || max<IFS_FS_GROUP_ABI_V2) return NULL;
-    if (id==IFS_FS_GROUP_CORE) return &group_core.header;
+    if (id==IFS_FS_GROUP_CORE) return &group_core.base.header;
     if (id==IFS_FS_GROUP_VOLUME) return &group_volume.header;
 #if !defined(IFS_EXFAT_FIRMWARE_BUILD)
     if (id==IFS_FS_GROUP_DEFRAG) return &group_defrag.header;
